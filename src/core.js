@@ -1,0 +1,1199 @@
+// Riddle Gardens core: world rules, plot solver, maze and gate solver, level generator.
+// Runs in Node (tests) and in the browser (global `Core`). No DOM access here.
+(function (root) {
+  'use strict';
+
+  const T = { VOID: 0, FLOOR: 1, WALL: 2, ROCK: 3, DOOR: 4, PATH: 5, HEDGE: 6 };
+  // Work allowance for one build attempt, counted in solver steps (not time, so every device agrees).
+  const WORK_CAP = Number((typeof process !== 'undefined' && process.env && process.env.RG_WORK) || 300000);
+  const BUST = { bust: true };
+  let work = 0;
+  function spend(k) { work += k; if (work > WORK_CAP) throw BUST; }
+  const STATE_CAP = 5000;    // plot solver gives up on plots with more states than this
+
+  const ANIMALS = [
+    { e: '🦉', n: 'Owl' }, { e: '🦊', n: 'Fox' }, { e: '🐸', n: 'Frog' }, { e: '🐇', n: 'Hare' },
+    { e: '🐻', n: 'Bear' }, { e: '🐢', n: 'Turtle' }, { e: '🐌', n: 'Snail' }, { e: '🦆', n: 'Duck' },
+    { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' },
+  ];
+  const PLOT_NAMES = ['Rose', 'Fern', 'Willow', 'Clover', 'Maple', 'Ivy', 'Thistle', 'Juniper'];
+  const KEY_NAMES = ['red', 'blue', 'green'];
+  const LEVER_NAMES = ['teal', 'pink'];
+  const FLOWERS = [null, 'red poppies', 'bluebells', 'yellow buttercups'];
+  const MECH = {
+    slide: { material: 'Glass', verb: 'Nudge', rule: 'Glass statues glide. Nudge one and it slides until something stops it.' },
+    push: { material: 'Stone', verb: 'Push', rule: 'Stone statues are heavy. A push moves one a single step.' },
+    leap: { material: 'Spring', verb: 'Tap', rule: 'Spring statues hop. Tap one and it jumps exactly two steps, over anything except a wall.' },
+    carry: { material: 'Wooden', verb: 'Pick up', rule: 'Wooden statues are light. Pick one up and set it down on any free tile of its garden.' },
+    twin: { material: 'Brass', verb: 'Push', rule: 'Brass statues come as a pair. Push one a single step and its twin steps the opposite way, if it can.' },
+  };
+  // Things a plot can hold besides statues. The text is what the garden's tablet says.
+  const GADGET = {
+    moss: { name: 'Moss', rule: 'A gliding glass statue stops dead on a patch of dark moss.' },
+    pond: { name: 'Ponds', rule: 'No statue can stand in a pond. You can wade through, and a spring statue can hop across.' },
+    arrow: { name: 'Arrows', rule: 'A statue that lands on an arrow tile is nudged one more step the way it points. A gliding glass statue turns there and keeps gliding.' },
+    winch: { name: 'Winch', rule: 'The winch on the wall hauls every statue on its rope line one step towards itself.' },
+    spin: { name: 'Turntable', rule: 'The crank on the wall turns the round stone table a quarter turn clockwise, statues and all.' },
+    plate: { name: 'Plate', rule: 'While a statue rests on the purple plate, every purple pillar here is flipped: raised ones sink, sunk ones rise.' },
+    bed: { name: 'Flowerbeds', rule: 'Dark soil beds are yours to tend with tools found among the hedges. A watering can grows flowers of its own colour on a bare bed. A hoe clears a bed. You cannot tend a bed while a statue stands on it.' },
+  };
+  const TOOL_NAMES = ['hoe', 'red watering can', 'blue watering can', 'yellow watering can'];
+  const BED_SLOT = 10;       // flowerbed colours live in the same state array as statue tiles, from this index up
+  // Clue types. pair: two statues. single: one statue. room: one garden. rooms: two gardens.
+  // cross: may link two gardens. xonly: only across gardens. num: needs numbered statues.
+  const CLUE_TYPES = {
+    adj: { pair: true }, diag: { pair: true }, col: { pair: true }, west: { pair: true, ordered: true },
+    sees: { pair: true }, dist: { pair: true }, mirror: { pair: true },
+    row: { pair: true, cross: true }, north: { pair: true, cross: true, ordered: true },
+    samecolor: { pair: true, cross: true }, colx: { pair: true, cross: true, xonly: true },
+    on: { single: true }, bare: { single: true }, wall: { single: true }, rock: { single: true },
+    sight: { single: true }, range: { single: true },
+    ownrow: { single: true, num: true }, owncol: { single: true, num: true },
+    count: { room: true }, rowcount: { room: true }, colcount: { room: true }, near8: { room: true },
+    spread: { room: true }, apart: { room: true }, group: { room: true },
+    flsum: { room: true, num: true }, wallsum: { room: true, num: true },
+    tallnorth: { room: true, num: true }, tallwest: { room: true, num: true },
+    morefl: { rooms: true, cross: true }, sumfl: { rooms: true, cross: true, num: true },
+    bedcount: { room: true, bed: true }, bedrow: { room: true, bed: true }, onbed: { room: true, bed: true },
+    bednear: { single: true, bed: true },
+  };
+  const CROSS_TYPES = ['row', 'north', 'samecolor', 'morefl', 'colx', 'sumfl'];
+  const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
+
+  // ---------- random ----------
+  function makeRng(seed) {
+    let a = (seed >>> 0) || 1;
+    const r = function () {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    return {
+      r,
+      int: (lo, hi) => lo + Math.floor(r() * (hi - lo + 1)),
+      pick: (arr) => arr[Math.floor(r() * arr.length)],
+      shuffle: (arr) => {
+        const o = arr.slice();
+        for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); const t = o[i]; o[i] = o[j]; o[j] = t; }
+        return o;
+      },
+      weighted: (items, weights) => {
+        let sum = 0; for (const w of weights) sum += w;
+        let x = r() * sum;
+        for (let i = 0; i < items.length; i++) { x -= weights[i]; if (x <= 0) return items[i]; }
+        return items[items.length - 1];
+      },
+    };
+  }
+  function mix(a, b, c) {
+    let h = (a | 0) ^ 0x9E3779B9;
+    h = Math.imul(h ^ (b | 0), 0x85EBCA6B); h ^= h >>> 13;
+    h = Math.imul(h ^ (c | 0), 0xC2B2AE35); h ^= h >>> 16;
+    return h >>> 0;
+  }
+
+  // ---------- world rules (shared by the game and the solvers) ----------
+  function occupant(pos, c) {
+    for (let i = 0, n = pos.length < BED_SLOT ? pos.length : BED_SLOT; i < n; i++) if (pos[i] === c) return i;
+    return -1;
+  }
+  function raised(L, lever, c) {
+    const p = L.pillarAt[c];
+    return !!p && lever[p.room] === p.upWhen;
+  }
+  // May a statue belonging to `room` rest on cell c?
+  function statueFree(L, pos, lever, c, room) {
+    return L.cells[c] === T.FLOOR && L.roomOf[c] === room && !L.pond[c] && !raised(L, lever, c) && occupant(pos, c) < 0;
+  }
+  // Flower colour on cell c: fixed for most tiles, part of the state for flowerbeds.
+  function flowerAt(L, pos, c) { const b = L.bedAt[c]; return b >= 0 ? pos[b] : L.flower[c]; }
+  // The state a garden starts in: statue tiles, then flowerbed colours.
+  function startPos(L) {
+    const pos = L.statues.map((st) => st.start);
+    for (const room of L.rooms) for (const b of room.beds) pos[b.slot] = b.start;
+    return pos;
+  }
+  function dirStep(L, d) { return d === 0 ? -L.W : d === 1 ? 1 : d === 2 ? L.W : -1; }
+  // Arrow tiles nudge a statue that has just landed on cell c. `stand` is the player's tile.
+  function land(L, pos, lever, room, c, stand) {
+    for (let k = 0; k < 6 && L.arrow[c] >= 0; k++) {
+      const n = c + dirStep(L, L.arrow[c]);
+      if (n === stand || !statueFree(L, pos, lever, n, room)) break;
+      c = n;
+    }
+    return c;
+  }
+  // A glass statue glides from p in direction d: stops on moss, turns on arrows. -1 if it would never stop.
+  function glide(L, pos, lever, room, p, d, stand, trail) {
+    let c = p, dir = d;
+    for (let k = 0; k < 80; k++) {
+      const n = c + dirStep(L, dir);
+      if (n === stand || !statueFree(L, pos, lever, n, room)) return c;
+      c = n;
+      if (L.moss[c]) return c;
+      if (L.arrow[c] >= 0 && L.arrow[c] !== dir) { dir = L.arrow[c]; trail.push(c); }
+    }
+    return -1;
+  }
+  // Every change the player can make to a plot goes through here, for the game and the solver alike.
+  // a: {t:'move',s,d} push statue s in direction d (0 N, 1 E, 2 S, 3 W) | {t:'put',s,c} set a carried
+  // statue down | {t:'winch',room,i} | {t:'spin',room} | {t:'lever',room} | {t:'tool',c,col} tend the
+  // flowerbed on cell c with a watering can (col 1-3) or the hoe (col 0). `stand` is the player's tile.
+  // Returns {pos, lever, trail} or null when nothing can happen.
+  function act(L, pos, lever, a, stand) {
+    const np = pos.slice();
+    let room, trail = null;
+    if (stand === undefined) stand = -1;
+    if (a.t === 'move') {
+      const st = L.statues[a.s], p = pos[a.s], dc = dirStep(L, a.d);
+      if (p < 0) return null;
+      room = st.room;
+      np[a.s] = -1;
+      let dest = -1;
+      if (st.mech === 'slide') { trail = [p]; dest = glide(L, np, lever, room, p, a.d, stand, trail); }
+      else if (st.mech === 'push' || st.mech === 'twin') {
+        if (p + dc !== stand && statueFree(L, np, lever, p + dc, room)) dest = land(L, np, lever, room, p + dc, stand);
+      } else if (st.mech === 'leap') {
+        const mid = L.cells[p + dc];
+        if ((mid === T.FLOOR || mid === T.ROCK) && p + 2 * dc !== stand && statueFree(L, np, lever, p + 2 * dc, room)) dest = land(L, np, lever, room, p + 2 * dc, stand);
+      }
+      if (dest < 0 || dest === p) return null;
+      np[a.s] = dest;
+      if (trail) trail.push(dest);
+      if (st.mech === 'twin') {
+        const m = st.twin, q = np[m];
+        if (q >= 0) {
+          np[m] = -1;
+          const t = q - dc;
+          np[m] = t !== stand && statueFree(L, np, lever, t, room) ? land(L, np, lever, room, t, stand) : q;
+        }
+      }
+    } else if (a.t === 'put') {
+      room = L.statues[a.s].room;
+      np[a.s] = -1;
+      if (a.c === stand || !statueFree(L, np, lever, a.c, room)) return null;
+      np[a.s] = land(L, np, lever, room, a.c, stand);
+    } else if (a.t === 'winch') {
+      room = a.room;
+      const w = L.rooms[room].winches[a.i];
+      let moved = false;
+      for (const c of w.line) {
+        const s = occupant(np, c), t = c + w.step;
+        if (s < 0 || t === w.stand || t === stand) continue;
+        np[s] = -1;
+        np[s] = statueFree(L, np, lever, t, room) ? land(L, np, lever, room, t, stand) : c;
+        if (np[s] !== c) moved = true;
+      }
+      if (!moved) return null;
+    } else if (a.t === 'spin') {
+      room = a.room;
+      const cells = L.rooms[room].spin.cells, who = cells.map((c) => occupant(pos, c));
+      if (who.every((s) => s < 0)) return null;
+      who.forEach((s, i) => { if (s >= 0) np[s] = cells[(i + 1) % 4]; });
+    } else if (a.t === 'tool') {
+      const b = L.bedAt[a.c];
+      if (b < 0 || stand === a.c || occupant(pos, a.c) >= 0) return null;
+      if (a.col === 0 ? pos[b] === 0 : pos[b] !== 0) return null;
+      np[b] = a.col;
+      return { pos: np, lever, trail: null };
+    } else if (a.t === 'lever') {
+      if (!L.rooms[a.room].lever || leverJammed(L, pos, lever, a.room)) return null;
+      const nl = lever.slice();
+      nl[a.room] = 1 - nl[a.room];
+      return { pos: np, lever: nl, trail: null };
+    } else return null;
+    // A statue resting on the plate flips the pillars. The change may not lift a statue or the player.
+    const rm = L.rooms[room];
+    let nl = lever;
+    if (rm.plate >= 0 && !a.inert) {
+      const bit = L.lever0[room] ^ (occupant(np, rm.plate) >= 0 ? 1 : 0);
+      if (bit !== lever[room]) {
+        nl = lever.slice(); nl[room] = bit;
+        if (stand >= 0 && raised(L, nl, stand)) return null;
+        for (const s of rm.statues) if (np[s] >= 0 && raised(L, nl, np[s])) return null;
+      }
+    }
+    return { pos: np, lever: nl, trail };
+  }
+  // Would pulling the pillar lever of `room` be jammed by a statue standing on a pillar about to rise?
+  function leverJammed(L, pos, lever, room) {
+    const nb = 1 - lever[room];
+    return L.rooms[room].pillars.some((pl) => pl.upWhen === nb && occupant(pos, pl.c) >= 0);
+  }
+  // Gates: a key gate stays open once unlocked; a lever gate flips each time its lever is pulled.
+  // `opened` and `bits` are bit masks (gate ids, gate-lever ids).
+  function gateOpen(g, opened, bits) {
+    return g.kind === 'key' ? ((opened >> g.id) & 1) === 1 : ((g.open0 ? 1 : 0) ^ ((bits >> g.lever) & 1)) === 1;
+  }
+
+  // ---------- clues ----------
+  function clueStatues(c) { return c.a === undefined ? [] : c.b === undefined ? [c.a] : [c.a, c.b]; }
+  function flowerCount(L, pos, room) {
+    let k = 0;
+    for (const s of L.rooms[room].statues) if (pos[s] >= 0 && flowerAt(L, pos, pos[s])) k++;
+    return k;
+  }
+  function flowerSum(L, pos, room) {
+    let k = 0;
+    for (const s of L.rooms[room].statues) if (pos[s] >= 0 && flowerAt(L, pos, pos[s])) k += L.statues[s].num;
+    return k;
+  }
+  function byWall(L, p) { return [p - L.W, p + 1, p + L.W, p - 1].some((q) => L.cells[q] === T.WALL || L.cells[q] === T.DOOR); }
+  // What statue a has in view along its row and line: other statues, and empty tiles before a blocker.
+  function look(L, pos, a) {
+    const p = pos[a], room = L.statues[a].room;
+    let seen = 0, open = 0;
+    for (let d = 0; d < 4; d++) {
+      const dc = dirStep(L, d);
+      for (let q = p + dc; L.cells[q] === T.FLOOR && L.roomOf[q] === room; q += dc) {
+        if (occupant(pos, q) >= 0) { seen++; break; }
+        open++;
+      }
+    }
+    return { seen, open };
+  }
+  // Clues about a whole garden.
+  function evalRoomClue(L, pos, c) {
+    const W = L.W, room = L.rooms[c.room], S = room.statues;
+    for (const s of S) if (pos[s] < 0) return false;
+    const X = (s) => pos[s] % W - room.x0, Y = (s) => ((pos[s] / W) | 0) - room.y0;
+    const pairs = (fn) => { for (let i = 0; i < S.length; i++) for (let j = i + 1; j < S.length; j++) if (!fn(S[i], S[j])) return false; return true; };
+    switch (c.t) {
+      case 'count': return flowerCount(L, pos, c.room) === c.k;
+      case 'flsum': return flowerSum(L, pos, c.room) === c.k;
+      case 'wallsum': { let k = 0; for (const s of S) if (byWall(L, pos[s])) k += L.statues[s].num; return k === c.k; }
+      case 'rowcount': return S.filter((s) => Y(s) === c.row).length === c.k;
+      case 'colcount': return S.filter((s) => X(s) === c.row).length === c.k;
+      case 'near8': {
+        const cx = c.cell % W - room.x0, cy = ((c.cell / W) | 0) - room.y0;
+        return S.filter((s) => Math.abs(X(s) - cx) <= 1 && Math.abs(Y(s) - cy) <= 1).length === c.k;
+      }
+      case 'bedcount': return room.beds.filter((b) => pos[b.slot] === c.col).length === c.k;
+      case 'bedrow': return room.beds.some((b) => (c.axis ? b.c % W - room.x0 : ((b.c / W) | 0) - room.y0) === c.row && pos[b.slot] === c.col);
+      case 'onbed': return S.filter((s) => L.bedAt[pos[s]] >= 0).length === c.k;
+      case 'spread': return pairs((a, b) => X(a) !== X(b) && Y(a) !== Y(b));
+      case 'apart': return pairs((a, b) => Math.abs(X(a) - X(b)) > 1 || Math.abs(Y(a) - Y(b)) > 1);
+      case 'tallnorth': return pairs((a, b) => (L.statues[a].num > L.statues[b].num ? Y(a) < Y(b) : Y(b) < Y(a)));
+      case 'tallwest': return pairs((a, b) => (L.statues[a].num > L.statues[b].num ? X(a) < X(b) : X(b) < X(a)));
+      case 'group': {
+        const got = [S[0]];
+        for (let i = 0; i < got.length; i++) for (const s of S) {
+          if (!got.includes(s) && Math.abs(X(s) - X(got[i])) + Math.abs(Y(s) - Y(got[i])) === 1) got.push(s);
+        }
+        return got.length === S.length;
+      }
+    }
+    return false;
+  }
+  function evalClue(L, pos, c) {
+    const W = L.W;
+    if (c.a === undefined && c.r1 === undefined) return evalRoomClue(L, pos, c);
+    if (c.a !== undefined && pos[c.a] < 0) return false;
+    if (c.b !== undefined && pos[c.b] < 0) return false;
+    const pa = pos[c.a], pb = pos[c.b];
+    const ax = pa % W, ay = (pa / W) | 0, bx = pb % W, by = (pb / W) | 0;
+    const ra = c.a !== undefined ? L.rooms[L.statues[c.a].room] : null, rb = c.b !== undefined ? L.rooms[L.statues[c.b].room] : null;
+    switch (c.t) {
+      case 'colx': return ax - ra.x0 === bx - rb.x0;
+      case 'mirror': return (ax - ra.x0) + (bx - ra.x0) === ra.w - 1 && (ay - ra.y0) + (by - ra.y0) === ra.h - 1;
+      case 'sight': return look(L, pos, c.a).seen === c.k;
+      case 'range': return look(L, pos, c.a).open === c.k;
+      case 'ownrow': return ay - ra.y0 + 1 === L.statues[c.a].num;
+      case 'owncol': return ax - ra.x0 + 1 === L.statues[c.a].num;
+      case 'sumfl': return flowerSum(L, pos, c.r1) > flowerSum(L, pos, c.r2);
+      case 'adj': return Math.abs(ax - bx) + Math.abs(ay - by) === 1;
+      case 'diag': return Math.abs(ax - bx) === 1 && Math.abs(ay - by) === 1;
+      // Rows are measured from each statue's own north wall, so they compare across gardens.
+      case 'row': return ay - L.rooms[L.statues[c.a].room].y0 === by - L.rooms[L.statues[c.b].room].y0;
+      case 'north': return ay - L.rooms[L.statues[c.a].room].y0 < by - L.rooms[L.statues[c.b].room].y0;
+      case 'col': return ax === bx;
+      case 'west': return ax < bx;
+      case 'dist': return Math.abs(ax - bx) + Math.abs(ay - by) === c.k;
+      case 'sees': {
+        if (ax !== bx && ay !== by) return false;
+        const step = ax === bx ? (by > ay ? W : -W) : (bx > ax ? 1 : -1);
+        let q = pa + step, n = 0;
+        while (q !== pb) { if (L.cells[q] !== T.FLOOR || occupant(pos, q) >= 0) return false; q += step; n++; }
+        return n >= 1;
+      }
+      case 'on': return flowerAt(L, pos, pa) === c.col;
+      case 'bare': return flowerAt(L, pos, pa) === 0;
+      case 'samecolor': return flowerAt(L, pos, pa) !== 0 && flowerAt(L, pos, pa) === flowerAt(L, pos, pb);
+      case 'bednear': return [pa - W, pa + 1, pa + W, pa - 1].some((q) => L.bedAt[q] >= 0 && pos[L.bedAt[q]] === c.col);
+      case 'wall': return byWall(L, pa);
+      case 'rock': return [pa - W, pa + 1, pa + W, pa - 1].some((q) => L.cells[q] === T.ROCK);
+      case 'morefl': return flowerCount(L, pos, c.r1) > flowerCount(L, pos, c.r2);
+    }
+    return false;
+  }
+  function statueLabel(L, s, withRoom) {
+    const st = L.statues[s];
+    return st.emoji + ' ' + st.name + (withRoom ? ' (' + L.rooms[st.room].name + ')' : '');
+  }
+  function clueText(L, c) {
+    const A = c.a !== undefined ? statueLabel(L, c.a, c.cross) : '';
+    const B = c.b !== undefined ? statueLabel(L, c.b, c.cross) : '';
+    const G = c.room !== undefined && c.a === undefined ? 'the ' + L.rooms[c.room].name + ' Garden' : '';
+    const many = (k, one, more) => (k === 0 ? 'No statue ' + one : 'Exactly ' + k + (k === 1 ? ' statue ' + one : ' statues ' + more));
+    switch (c.t) {
+      case 'colx': return A + ' and ' + B + ' stand equally far from the west wall of their own gardens.';
+      case 'mirror': return A + ' and ' + B + ' stand exactly opposite each other across the middle of their garden.';
+      case 'sight': return A + (c.k === 0 ? ' has no other statue in view' : ' has exactly ' + c.k + (c.k === 1 ? ' other statue' : ' other statues') + ' in view') + ' along its row and its line, before anything blocks the way.';
+      case 'range': return 'Looking north, east, south and west, ' + A + ' has exactly ' + c.k + (c.k === 1 ? ' empty tile' : ' empty tiles') + ' in view before a wall, rock or statue blocks the way.';
+      case 'ownrow': return A + ' stands in the row that matches its number, counting from the north wall.';
+      case 'owncol': return A + ' stands in the line that matches its number, counting from the west wall.';
+      case 'rowcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' row from the north wall of ' + G + '.';
+      case 'colcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' line from the west wall of ' + G + '.';
+      case 'near8': return many(c.k, 'stands', 'stand') + ' on the 8 tiles around this rock.';
+      case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + ' in ' + G +
+        (c.col ? (c.k === 1 ? ' grows ' : ' grow ') + FLOWERS[c.col] : (c.k === 1 ? ' lies bare' : ' lie bare')) + '.';
+      case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of ' + G +
+        (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
+      case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed in ' + G + '.';
+      case 'bednear': return 'A flowerbed right beside ' + A + (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
+      case 'spread': return 'In ' + G + ', no two statues share a row or a north-to-south line.';
+      case 'apart': return 'In ' + G + ', no two statues touch, not even corner to corner.';
+      case 'group': return 'In ' + G + ', the statues all stand together, each side by side with another, in one group.';
+      case 'flsum': return 'The numbers of the statues standing among flowers in ' + G + ' add up to ' + c.k + '.';
+      case 'wallsum': return 'The numbers of the statues standing against a wall of ' + G + ' add up to ' + c.k + '.';
+      case 'tallnorth': return 'In ' + G + ', the higher a statue\'s number, the further north it stands. No two share a row.';
+      case 'tallwest': return 'In ' + G + ', the higher a statue\'s number, the further west it stands. No two share a line.';
+      case 'sumfl': return 'The numbers of statues among flowers add up to more in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
+      case 'adj': return A + ' stands right beside ' + B + ', side by side.';
+      case 'diag': return A + ' and ' + B + ' touch corner to corner.';
+      case 'row': return c.cross ? A + ' and ' + B + ' stand equally far from the north wall of their own gardens.' : A + ' and ' + B + ' stand in the same west-to-east row.';
+      case 'col': return A + ' and ' + B + ' stand in the same north-to-south line.';
+      case 'north': return c.cross ? A + ' stands closer to its north wall than ' + B + ' does to its own.' : A + ' stands further north than ' + B + '.';
+      case 'west': return A + ' stands further west than ' + B + '.';
+      case 'dist': return A + ' and ' + B + ' are exactly ' + c.k + ' steps apart.';
+      case 'sees': return A + ' and ' + B + ' face each other along a straight line, with a gap and nothing between them.';
+      case 'on': return A + ' stands among the ' + FLOWERS[c.col] + '.';
+      case 'bare': return A + ' stands on a tile where no flowers grow.';
+      case 'samecolor': return A + ' and ' + B + ' stand among flowers of the same colour.';
+      case 'wall': return A + ' stands against a garden wall.';
+      case 'rock': return A + ' stands right beside a rock.';
+      case 'count': {
+        const g = 'in the ' + L.rooms[c.room].name + ' Garden';
+        return c.k === 0 ? 'No statue ' + g + ' stands among flowers.'
+          : 'Exactly ' + c.k + (c.k === 1 ? ' statue ' : ' statues ') + g + (c.k === 1 ? ' stands' : ' stand') + ' among flowers.';
+      }
+      case 'morefl': return 'More statues stand among flowers in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
+    }
+    return '';
+  }
+
+  // ---------- plot solver ----------
+  function flood(L, pos, lever, room, seed, stamp, gen) {
+    const W = L.W, door = L.rooms[room].doorCell, stack = [seed];
+    stamp[seed] = gen;
+    let hasDoor = false, min = seed;
+    while (stack.length) {
+      const c = stack.pop();
+      if (c === door) hasDoor = true;
+      if (c < min) min = c;
+      for (let d = 0; d < 4; d++) {
+        const n = c + (d === 0 ? -W : d === 1 ? 1 : d === 2 ? W : -1);
+        if (stamp[n] === gen) continue;
+        if (n === door || (L.cells[n] === T.FLOOR && L.roomOf[n] === room && !raised(L, lever, n) && occupant(pos, n) < 0)) {
+          stamp[n] = gen; stack.push(n);
+        }
+      }
+    }
+    return { hasDoor, min };
+  }
+
+  // Breadth-first search over everything the player can do to one plot.
+  // Returns every statue arrangement the plot can be brought into, or null if too large.
+  // `off` switches gadgets off ({lever, plate, winch, spin, tools}), to test whether they matter.
+  function solveRoom(L, r, off) {
+    off = off || {};
+    const room = L.rooms[r], S = room.statues, SL = room.slots, W = L.W, N = L.W * L.H;
+    const DC = [-W, 1, W, -1];
+    const lever = L.lever0.slice();
+    const stampA = new Int32Array(N), stampB = new Int32Array(N), stampC = new Int32Array(N);
+    let gen = 0;
+    const states = [], seen = new Map();
+    function add(pos, bit, seedCell, depth, parent, move) {
+      const keep = lever[r]; lever[r] = bit;
+      const f = flood(L, pos, lever, r, seedCell, stampC, ++gen);
+      lever[r] = keep;
+      let key = '';
+      for (const i of SL) key += pos[i] + ',';
+      const full = key + bit + '|' + (f.hasDoor ? 'D' : f.min);
+      if (seen.has(full)) return;
+      seen.set(full, states.length);
+      states.push({ pos, bit, seed: f.hasDoor ? room.doorCell : f.min, D: f.hasDoor, depth, parent, move, akey: key });
+    }
+    add(startPos(L), L.lever0[r], room.doorCell, 0, -1, null);
+    for (let i = 0; i < states.length; i++) {
+      if (states.length > STATE_CAP) return null;
+      spend(8);
+      const s = states[i], pos = s.pos;
+      lever[r] = s.bit;
+      const g = ++gen;
+      flood(L, pos, lever, r, s.seed, stampA, g);
+      for (const si of S) {
+        const p = pos[si];
+        if (L.statues[si].mech === 'carry') {
+          if (stampA[p - W] !== g && stampA[p + 1] !== g && stampA[p + W] !== g && stampA[p - 1] !== g) continue;
+          const np = pos.slice(); np[si] = -1;
+          const g2 = ++gen;
+          flood(L, np, lever, r, p, stampB, g2);
+          for (const c of room.cellList) {
+            if (c === p || !statueFree(L, np, lever, c, r)) continue;
+            for (let d = 0; d < 4; d++) {
+              const n = c + DC[d];
+              if (stampB[n] !== g2) continue;
+              const res = act(L, np, lever, { t: 'put', s: si, c, inert: off.plate }, n);
+              if (res) add(res.pos, res.lever[r], n, s.depth + 1, i, { t: 'carry', s: si, c, n });
+            }
+          }
+        } else {
+          for (let d = 0; d < 4; d++) {
+            const q = p - DC[d];
+            if (stampA[q] !== g) continue;
+            const res = act(L, pos, lever, { t: 'move', s: si, d, inert: off.plate }, q);
+            if (res) add(res.pos, res.lever[r], q, s.depth + 1, i, { t: 'move', s: si, d, n: q });
+          }
+        }
+      }
+      if (!off.winch) {
+        for (let wi = 0; wi < room.winches.length; wi++) {
+          const w = room.winches[wi];
+          if (stampA[w.stand] !== g) continue;
+          const res = act(L, pos, lever, { t: 'winch', room: r, i: wi, inert: off.plate }, w.stand);
+          if (res) add(res.pos, res.lever[r], w.stand, s.depth + 1, i, { t: 'winch', room: r, i: wi, n: w.stand });
+        }
+      }
+      if (room.spin && !off.spin && stampA[room.spin.stand] === g) {
+        const res = act(L, pos, lever, { t: 'spin', room: r, inert: off.plate }, room.spin.stand);
+        if (res) add(res.pos, res.lever[r], room.spin.stand, s.depth + 1, i, { t: 'spin', room: r, n: room.spin.stand });
+      }
+      // Tools: the player stands on any tile beside the bed that can be walked to.
+      if (!off.tools) {
+        for (const b of room.beds) {
+          let q = -1;
+          for (let d = 0; d < 4 && q < 0; d++) if (stampA[b.c + DC[d]] === g) q = b.c + DC[d];
+          if (q < 0) continue;
+          for (const col of L.toolCols) {
+            const res = act(L, pos, lever, { t: 'tool', c: b.c, col }, q);
+            if (res) add(res.pos, s.bit, q, s.depth + 1, i, { t: 'tool', c: b.c, col, n: q });
+          }
+        }
+      }
+      if (room.lever && !off.lever && s.D && !leverJammed(L, pos, lever, r)) {
+        add(pos, 1 - s.bit, room.doorCell, s.depth + 1, i, { t: 'lever', room: r });
+      }
+    }
+    // Collapse states to distinct arrangements. dD = fewest moves that leave the player free to walk out.
+    const byKey = new Map(), arrs = [];
+    for (let i = 0; i < states.length; i++) {
+      const s = states[i];
+      let a = byKey.get(s.akey);
+      if (!a) { a = { key: s.akey, arr: SL.map((k) => s.pos[k]), dD: -1, sD: -1 }; byKey.set(s.akey, a); arrs.push(a); }
+      if (s.D && a.dD < 0) { a.dD = s.depth; a.sD = i; }
+    }
+    return { states, arrs, byKey };
+  }
+  function pathTo(sol, idx) {
+    const out = [];
+    for (let i = idx; i >= 0 && sol.states[i].move; i = sol.states[i].parent) out.push(sol.states[i].move);
+    return out.reverse();
+  }
+
+  // ---------- maze ----------
+  // Lattice maze: corridor nodes sit on odd coordinates, hedges between them. Plots are walled
+  // rectangles dropped onto the lattice first; the maze grows around them.
+  function buildWorld(R, plan) {
+    const n = plan.rooms.length;
+    const W = n === 3 ? 29 : 25, H = n === 3 ? 23 : 21, N = W * H;
+    const L = {
+      W, H, cells: new Uint8Array(N).fill(T.HEDGE), roomOf: new Int8Array(N).fill(-1), flower: new Uint8Array(N),
+      pillarAt: new Array(N).fill(null), fixtureAt: new Array(N).fill(null),
+      gateAt: new Array(N).fill(null), keyAt: new Array(N).fill(null),
+      pond: new Uint8Array(N), moss: new Uint8Array(N), arrow: new Int8Array(N).fill(-1),
+      bedAt: new Int8Array(N).fill(-1), toolAt: new Array(N).fill(null), tools: [], toolCols: [],
+      rooms: [], statues: [], lever0: [], fixtures: [], clues: [], gates: [], keys: [], gateLevers: 0,
+    };
+    const names = R.shuffle(PLOT_NAMES);
+    const rects = [];
+    for (let r = 0; r < n; r++) {
+      const w = plan.rooms[r].w, h = plan.rooms[r].h;
+      let placed = null;
+      for (let tries = 0; tries < 300 && !placed; tries++) {
+        const ox = 2 * R.int(1, (W - w - 4) / 2), oy = 2 * R.int(1, (H - h - 4) / 2);
+        if (rects.some((q) => ox < q.ox + q.w + 3 && q.ox < ox + w + 3 && oy < q.oy + q.h + 3 && q.oy < oy + h + 3)) continue;
+        placed = { ox, oy, w, h };
+      }
+      if (!placed) return null;
+      rects.push(placed);
+      const cellList = [];
+      for (let y = placed.oy; y <= placed.oy + h + 1; y++) for (let x = placed.ox; x <= placed.ox + w + 1; x++) {
+        const c = y * W + x, edge = x === placed.ox || y === placed.oy || x === placed.ox + w + 1 || y === placed.oy + h + 1;
+        L.cells[c] = edge ? T.WALL : T.FLOOR;
+        if (!edge) { L.roomOf[c] = r; cellList.push(c); }
+      }
+      L.rooms.push({
+        x0: placed.ox + 1, y0: placed.oy + 1, w, h, name: names[r], cellList, statues: [], pillars: [], lever: false,
+        winches: [], spin: null, plate: -1, gadgets: [], beds: [], slots: [],
+        doorCell: 0, frontCell: 0, outCell: 0,
+      });
+      L.lever0.push(0);
+    }
+    // Carve corridors with a randomised depth-first walk.
+    let sx = (W >> 1) | 1, sy = H - 2;
+    L.start = sy * W + sx;
+    if (L.cells[L.start] !== T.HEDGE) return null;
+    const stack = [L.start];
+    L.cells[L.start] = T.PATH;
+    while (stack.length) {
+      const c = stack[stack.length - 1], x = c % W, y = (c / W) | 0;
+      const opts = [];
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        const nx = x + 2 * dx, ny = y + 2 * dy;
+        if (nx < 1 || ny < 1 || nx > W - 2 || ny > H - 2) continue;
+        if (L.cells[ny * W + nx] !== T.HEDGE || L.cells[(y + dy) * W + x + dx] !== T.HEDGE) continue;
+        opts.push([dx, dy]);
+      }
+      if (!opts.length) { stack.pop(); continue; }
+      const [dx, dy] = R.pick(opts);
+      L.cells[(y + dy) * W + x + dx] = T.PATH;
+      const nc = (y + 2 * dy) * W + x + 2 * dx;
+      L.cells[nc] = T.PATH; stack.push(nc);
+    }
+    // Many extra openings turn the tree into an open garden with loops rather than a tight maze.
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      if ((x + y) % 2 === 0 || L.cells[y * W + x] !== T.HEDGE) continue;
+      const a = x % 2 === 0 ? y * W + x - 1 : (y - 1) * W + x, b = x % 2 === 0 ? y * W + x + 1 : (y + 1) * W + x;
+      if (L.cells[a] === T.PATH && L.cells[b] === T.PATH && R.r() < 0.3) L.cells[y * W + x] = T.PATH;
+    }
+    // Lone hedge pillars left standing in the open mostly go, making small lawns.
+    for (let y = 2; y < H - 2; y += 2) for (let x = 2; x < W - 2; x += 2) {
+      const c = y * W + x;
+      if (L.cells[c] === T.HEDGE && [c - W, c + 1, c + W, c - 1].every((q) => L.cells[q] === T.PATH) && R.r() < 0.7) L.cells[c] = T.PATH;
+    }
+    // One door per plot, onto a corridor node.
+    for (const room of L.rooms) {
+      const opts = [];
+      for (let x = room.x0; x < room.x0 + room.w; x += 2) {
+        opts.push([(room.y0 - 1) * W + x, W]); opts.push([(room.y0 + room.h) * W + x, -W]);
+      }
+      for (let y = room.y0; y < room.y0 + room.h; y += 2) {
+        opts.push([y * W + room.x0 - 1, 1]); opts.push([y * W + room.x0 + room.w, -1]);
+      }
+      const ok = opts.filter(([c, inward]) => L.cells[c - inward] === T.PATH);
+      if (!ok.length) return null;
+      const [c, inward] = R.pick(ok);
+      L.cells[c] = T.DOOR;
+      room.doorCell = c; room.frontCell = c + inward; room.outCell = c - inward;
+    }
+    return L;
+  }
+
+  function clearRoom(L, r) {
+    const room = L.rooms[r];
+    for (const c of room.cellList) { L.cells[c] = T.FLOOR; L.flower[c] = 0; L.pillarAt[c] = null; L.pond[c] = 0; L.moss[c] = 0; L.arrow[c] = -1; L.bedAt[c] = -1; }
+    L.statues.length = room.statues.length ? room.statues[0] : L.statues.length;
+    room.statues = []; room.pillars = []; room.winches = []; room.spin = null; room.plate = -1; room.gadgets = []; room.beds = []; room.slots = [];
+  }
+
+  function fillRoom(R, L, r, plan) {
+    const room = L.rooms[r], W = L.W, front = room.frontCell, area = room.w * room.h, G = plan.gadgets;
+    const DC = [-W, 1, W, -1];
+    let free = R.shuffle(room.cellList.filter((c) => c !== front));
+    const take = (k) => free.splice(0, k);
+    const drop = (c) => { const i = free.indexOf(c); if (i >= 0) free.splice(i, 1); };
+    const soft = [];   // special tiles a statue may still start on
+    if (G.spin) {
+      const opts = [];
+      for (const c of room.cellList) { const q = [c, c + 1, c + W + 1, c + W]; if (q.every((x) => free.includes(x))) opts.push(q); }
+      if (!opts.length) return false;
+      const q = R.pick(opts);
+      q.forEach((c) => { drop(c); soft.push(c); });
+      room.spin = { cells: q, stand: -1, cell: -1 };
+    }
+    for (const c of take(R.int(1, area >= 25 ? (G.spin ? 3 : 4) : 2))) L.cells[c] = T.ROCK;
+    if (G.pond) for (const c of take(R.int(1, 3))) L.pond[c] = 1;
+    if (G.bed) {
+      // With a hoe about, beds may start in flower; with cans alone they start bare.
+      const hoe = plan.tools.includes(0), cans = plan.tools.some((t) => t > 0);
+      take(G.bed).forEach((c, i) => {
+        const b = { c, slot: BED_SLOT + r * 4 + i, start: !hoe ? 0 : cans ? R.int(0, 3) : R.int(1, 3) };
+        room.beds.push(b); L.bedAt[c] = b.slot; soft.push(c);
+      });
+      if (!room.beds.length) return false;
+    }
+    const colours = R.shuffle([1, 2, 3]).slice(0, R.int(2, 3));
+    const flowerPool = R.shuffle(free.concat([front]));
+    let fi = 0;
+    for (const col of colours) for (let k = R.int(2, 4); k > 0 && fi < flowerPool.length; k--) L.flower[flowerPool[fi++]] = col;
+    const pillars = plan.lever || G.plate;
+    room.lever = !!plan.lever;
+    L.lever0[r] = pillars ? R.int(0, 1) : 0;
+    if (pillars) {
+      const spots = free.filter((c) => !L.flower[c]);
+      const cnt = Math.min(spots.length, R.int(1, 2));
+      for (let k = 0; k < cnt; k++) {
+        const c = spots[k], pl = { c, room: r, upWhen: cnt === 2 ? k : R.int(0, 1) };
+        room.pillars.push(pl); L.pillarAt[c] = pl;
+        free.splice(free.indexOf(c), 1);
+      }
+      if (!cnt) return false;
+    }
+    if (G.plate) {
+      const c = free.find((x) => !L.flower[x]);
+      if (c === undefined) return false;
+      room.plate = c; drop(c);
+    }
+    if (G.moss) for (const c of take(R.int(2, 4))) { L.moss[c] = 1; L.flower[c] = 0; soft.push(c); }
+    if (G.arrow) for (const c of take(R.int(2, 3))) { L.arrow[c] = R.int(0, 3); L.flower[c] = 0; }
+    // Winch and turntable crank hang on the wall; the player works them from the tile in front.
+    const walls = [];
+    for (const c of room.cellList) {
+      if (L.cells[c] !== T.FLOOR || L.pillarAt[c] || L.pond[c] || c === room.plate || (room.spin && room.spin.cells.includes(c))) continue;
+      for (const dc of DC) if (L.cells[c + dc] === T.WALL) walls.push({ cell: c + dc, stand: c, step: dc });
+    }
+    const wl = R.shuffle(walls), used = [];
+    if (G.winch) {
+      const w = wl.find((o) => { let n = 0; for (let q = o.stand - o.step; L.roomOf[q] === r; q -= o.step) if (L.cells[q] === T.FLOOR) n++; return n >= 2; });
+      if (!w) return false;
+      const line = [];
+      for (let q = w.stand - w.step; L.roomOf[q] === r; q -= w.step) line.push(q);
+      room.winches.push({ cell: w.cell, stand: w.stand, step: w.step, line }); used.push(w.cell);
+    }
+    if (G.spin) {
+      const w = wl.find((o) => !used.includes(o.cell));
+      if (!w) return false;
+      room.spin.stand = w.stand; room.spin.cell = w.cell;
+    }
+    room.gadgets = Object.keys(G).filter((k) => G[k]);
+    const stands = room.winches.map((w) => w.stand).concat(room.spin ? [room.spin.stand] : []);
+    const starts = R.shuffle(free.concat(soft)).filter((c) => !stands.includes(c));
+    if (starts.length < plan.mechs.length + 3) return false;
+    plan.mechs.forEach((mech, k) => {
+      const idx = L.statues.length, an = plan.animals[k];
+      L.statues.push({ id: idx, room: r, mech, emoji: an.e, name: an.n, num: plan.nums[k], twin: -1, start: starts[k] });
+      room.statues.push(idx);
+    });
+    const tw = room.statues.filter((s) => L.statues[s].mech === 'twin');
+    if (tw.length === 2) { L.statues[tw[0]].twin = tw[1]; L.statues[tw[1]].twin = tw[0]; }
+    room.slots = room.statues.concat(room.beds.map((b) => b.slot));
+    return true;
+  }
+
+  function allTrueClues(L, pos, lang) {
+    const out = [], n = L.statues.length;
+    const push = (c) => {
+      const ss = clueStatues(c);
+      if (c.r1 !== undefined) { c.cross = true; c.rooms = [c.r1, c.r2]; }
+      else if (!ss.length) { c.cross = false; c.rooms = [c.room]; }
+      else {
+        const ra = L.statues[ss[0]].room, rb = ss.length > 1 ? L.statues[ss[1]].room : ra;
+        c.cross = ra !== rb; c.room = ra; c.rooms = c.cross ? [ra, rb] : [ra];
+      }
+      if (evalClue(L, pos, c)) out.push(c);
+    };
+    const W = L.W;
+    for (const t of lang) {
+      const def = CLUE_TYPES[t];
+      if (def.pair) {
+        for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) {
+          if (a === b || (!def.ordered && a > b)) continue;
+          const same = L.statues[a].room === L.statues[b].room;
+          if (same ? def.xonly : !def.cross) continue;
+          if (t === 'dist') { for (let k = 2; k <= 4; k++) push({ t, a, b, k }); } else push({ t, a, b });
+        }
+      } else if (def.single) {
+        for (let a = 0; a < n; a++) {
+          if (t === 'on') { for (let col = 1; col <= 3; col++) push({ t, a, col }); }
+          else if (t === 'bednear') { if (L.rooms[L.statues[a].room].beds.length) for (let col = 0; col <= 3; col++) push({ t, a, col }); }
+          else if (t === 'sight' || t === 'range') {
+            // Pillars rise and sink, so sight lines are only used in gardens without them.
+            if (L.rooms[L.statues[a].room].pillars.length) continue;
+            const v = look(L, pos, a);
+            push({ t, a, k: t === 'sight' ? v.seen : v.open });
+          } else push({ t, a });
+        }
+      } else if (def.room) {
+        for (let r = 0; r < L.rooms.length; r++) {
+          const room = L.rooms[r], S = room.statues;
+          if (CLUE_TYPES[t].bed) {
+            if (!room.beds.length) continue;
+            if (t === 'onbed') push({ t, room: r, k: S.filter((s) => L.bedAt[pos[s]] >= 0).length });
+            else if (t === 'bedcount') { for (let col = 0; col <= 3; col++) push({ t, room: r, col, k: room.beds.filter((b) => pos[b.slot] === col).length }); }
+            else for (const b of room.beds) {
+              push({ t, room: r, axis: 0, row: ((b.c / W) | 0) - room.y0, col: pos[b.slot] });
+              push({ t, room: r, axis: 1, row: b.c % W - room.x0, col: pos[b.slot] });
+            }
+          } else if (t === 'count') push({ t, room: r, k: flowerCount(L, pos, r) });
+          else if (t === 'flsum') { const k = flowerSum(L, pos, r); if (k) push({ t, room: r, k }); }
+          else if (t === 'wallsum') { let k = 0; for (const s of S) if (byWall(L, pos[s])) k += L.statues[s].num; if (k) push({ t, room: r, k }); }
+          else if (t === 'rowcount') { for (let row = 0; row < room.h; row++) push({ t, room: r, row, k: S.filter((s) => ((pos[s] / W) | 0) - room.y0 === row).length }); }
+          else if (t === 'colcount') { for (let row = 0; row < room.w; row++) push({ t, room: r, row, k: S.filter((s) => pos[s] % W - room.x0 === row).length }); }
+          else if (t === 'near8') {
+            for (const c of room.cellList) {
+              if (L.cells[c] !== T.ROCK) continue;
+              if (![c - W, c + 1, c + W, c - 1].some((q) => L.cells[q] === T.FLOOR && !L.pillarAt[q])) continue;
+              const cx = c % W, cy = (c / W) | 0;
+              push({ t, room: r, cell: c, k: S.filter((s) => Math.abs(pos[s] % W - cx) <= 1 && Math.abs(((pos[s] / W) | 0) - cy) <= 1).length });
+            }
+          } else push({ t, room: r });
+        }
+      } else if (def.rooms) {
+        for (let r1 = 0; r1 < L.rooms.length; r1++) for (let r2 = 0; r2 < L.rooms.length; r2++) if (r1 !== r2) push({ t, r1, r2 });
+      }
+    }
+    return out;
+  }
+
+  // How many reachable arrangements of the whole level satisfy `clues`? Stops counting at `limit`.
+  function countSolutions(L, RD, clues, target, limit) {
+    const n = L.rooms.length, pos = target.slice(), V = [];
+    let prod = 1;
+    for (let r = 0; r < n; r++) {
+      const loc = clues.filter((c) => !c.cross && c.room === r), S = L.rooms[r].slots, out = [];
+      spend(RD[r].arrs.length);
+      for (const a of RD[r].arrs) {
+        for (let j = 0; j < S.length; j++) pos[S[j]] = a.arr[j];
+        if (loc.every((c) => evalClue(L, pos, c))) out.push(a.arr);
+      }
+      for (const s of S) pos[s] = target[s];
+      V.push(out); prod *= out.length;
+    }
+    if (prod > 60000) return { count: Infinity, V };
+    const cross = clues.filter((c) => c.cross);
+    let count = 0;
+    (function rec(r) {
+      if (count >= limit) return;
+      if (r === n) { spend(1); if (cross.every((c) => evalClue(L, pos, c))) count++; return; }
+      const S = L.rooms[r].slots;
+      for (const a of V[r]) {
+        for (let j = 0; j < S.length; j++) pos[S[j]] = a[j];
+        rec(r + 1);
+        if (count >= limit) break;
+      }
+    })(0);
+    return { count, V };
+  }
+
+  // Pick a small clue set that pins down exactly one reachable arrangement of the whole level,
+  // while leaving single plots ambiguous so the cross-garden clues do real work.
+  function chooseClues(R, L, RD, target, lang, maxClues) {
+    const n = L.rooms.length, cands = allTrueClues(L, target, lang);
+    const chosen = [], usedTypes = new Set(), pos = target.slice();
+    // Favour clue types this garden has not used yet, so one kind of sign does not take over.
+    const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
+    const sat = (r, arr, c) => {
+      const S = L.rooms[r].slots;
+      for (let j = 0; j < S.length; j++) pos[S[j]] = arr[j];
+      const ok = evalClue(L, pos, c);
+      for (const s of S) pos[s] = target[s];
+      return ok;
+    };
+    for (let r = 0; r < n; r++) {
+      let V = RD[r].arrs.map((a) => a.arr);
+      const K = R.int(2, 4), mine = cands.filter((c) => !c.cross && c.room === r);
+      for (let guard = 0; guard < 6 && V.length > K; guard++) {
+        const opts = [], ws = [];
+        for (const c of mine) {
+          if (chosen.includes(c)) continue;
+          let v = 0;
+          for (const a of V) if (sat(r, a, c)) v++;
+          if (v >= V.length || v < 2) continue;
+          opts.push(c);
+          ws.push(tw(c.t) * (v <= V.length * 0.6 ? 2 : 1) * (v <= K ? 2 : 1));
+        }
+        if (!opts.length) break;
+        const c = R.weighted(opts, ws);
+        chosen.push(c); usedTypes.add(c.t);
+        V = V.filter((a) => sat(r, a, c));
+      }
+      if (V.length > 30) return null;
+    }
+    for (let guard = 0; guard < 12; guard++) {
+      const now = countSolutions(L, RD, chosen, target, 2000).count;
+      if (now === 1) break;
+      const opts = [], ws = [];
+      for (const pass of [true, false]) {
+        for (const c of cands) {
+          if (c.cross !== pass || chosen.includes(c)) continue;
+          const v = countSolutions(L, RD, chosen.concat([c]), target, 2000).count;
+          if (v >= now) continue;
+          opts.push(c);
+          ws.push(((now - v) / now + 0.25) * tw(c.t));
+        }
+        if (opts.length) break;
+      }
+      if (!opts.length) return null;
+      const c = R.weighted(opts, ws);
+      chosen.push(c); usedTypes.add(c.t);
+    }
+    if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
+    for (const c of R.shuffle(chosen)) {
+      const rest = chosen.filter((x) => x !== c);
+      if (countSolutions(L, RD, rest, target, 2).count === 1) chosen.splice(chosen.indexOf(c), 1);
+    }
+    if (!chosen.some((c) => c.cross) || chosen.length > maxClues) return null;
+    return chosen;
+  }
+
+  // "Ghost" placements: arrangements that satisfy every clue but cannot be reached.
+  // If a plot has ghosts, its movement rules are needed to find the answer.
+  function ghostCount(L, RD, clues, target, r) {
+    const room = L.rooms[r], S = room.statues, pos = target.slice();
+    const cells = room.cellList.filter((c) => L.cells[c] === T.FLOOR);
+    const mine = clues.filter((c) => c.rooms.includes(r));
+    let ghosts = 0;
+    (function rec(j) {
+      if (j === S.length) {
+        if (!mine.every((c) => evalClue(L, pos, c))) return;
+        let key = '';
+        for (const s of room.slots) key += pos[s] + ',';
+        if (!RD[r].byKey.has(key)) ghosts++;
+        return;
+      }
+      for (const c of cells) {
+        let used = false;
+        for (let k = 0; k < j; k++) if (pos[S[k]] === c) used = true;
+        if (used) continue;
+        pos[S[j]] = c; rec(j + 1);
+      }
+    })(0);
+    return ghosts;
+  }
+
+  // ---------- gates, keys, levers, signs ----------
+  // Walks the maze through every combination of lever pulls the player can reach.
+  // ok when: some reachable gate setting joins every plot door and pillar lever (so the statue
+  // puzzle can be finished), and every sign, key and lever can be reached at some point.
+  function navSolve(L) {
+    const W = L.W, stamp = new Int32Array(W * L.H);
+    let gen = 0;
+    const near = (cell, g) => stamp[cell - W] === g || stamp[cell + 1] === g || stamp[cell + W] === g || stamp[cell - 1] === g;
+    function expand(s) {
+      for (;;) {
+        const g = ++gen, stack = [s.seed];
+        stamp[s.seed] = g; s.min = s.seed;
+        while (stack.length) {
+          const c = stack.pop();
+          if (c < s.min) s.min = c;
+          for (const n of [c - W, c + 1, c + W, c - 1]) {
+            if (stamp[n] === g) continue;
+            const t = L.cells[n];
+            if (t !== T.PATH && t !== T.DOOR) continue;
+            const gt = L.gateAt[n];
+            if (gt && !gateOpen(gt, s.opened, s.bits)) continue;
+            stamp[n] = g; stack.push(n);
+          }
+        }
+        let grew = false;
+        for (const k of L.keys) {
+          if (stamp[k.c] === g) s.held |= 1 << k.id;
+          if (((s.held >> k.id) & 1) && !((s.opened >> k.gate) & 1) && near(L.gates[k.gate].c, g)) { s.opened |= 1 << k.gate; grew = true; }
+        }
+        if (!grew) return g;
+      }
+    }
+    const seen = new Set(), queue = [];
+    const push = (bits, opened, held, seed, depth) => {
+      const s = { bits, opened, held, seed, depth, min: 0 };
+      expand(s);
+      const key = s.bits + '|' + s.opened + '|' + s.held + '|' + s.min;
+      if (seen.has(key)) return;
+      seen.add(key); queue.push(s);
+    };
+    push(0, 0, 0, L.start, 0);
+    const need = L.fixtures.filter((f) => (f.type === 'sign' && !f.stone) || f.type === 'lever');
+    const found = new Set();
+    let goal = -1, heldAll = 0, toolsAll = 0;
+    for (let i = 0; i < queue.length && i < 4000; i++) {
+      const s = queue[i], g = expand(s);
+      heldAll |= s.held;
+      for (const t of L.tools) if (stamp[t.c] === g) toolsAll |= 1 << t.id;
+      for (const f of need) if (near(f.cell, g)) found.add(f.id);
+      if (goal < 0 && L.rooms.every((rm) => stamp[rm.doorCell] === g) &&
+        L.fixtures.every((f) => f.type !== 'lever' || f.kind !== 'pillar' || near(f.cell, g))) goal = s.depth;
+      const pulls = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate' && near(f.cell, g));
+      for (const f of pulls) push(s.bits ^ (1 << f.lever), s.opened, s.held, s.seed, s.depth + 1);
+    }
+    const ok = goal >= 0 && found.size === need.length && heldAll === (1 << L.keys.length) - 1 && toolsAll === (1 << L.tools.length) - 1;
+    return { ok, pulls: goal, states: queue.length };
+  }
+
+  function placeMaze(R, L) {
+    const W = L.W, H = L.H, N = W * H;
+    const isNode = (c) => (c % W) % 2 === 1 && ((c / W) | 0) % 2 === 1;
+    const nodes = [], edges = [], posts = [];
+    for (let c = 0; c < N; c++) {
+      const t = L.cells[c];
+      if (t === T.PATH) { if (isNode(c)) nodes.push(c); else edges.push(c); }
+      else if (t === T.HEDGE) {
+        const x = c % W, y = (c / W) | 0;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || (x + y) % 2 === 1) {
+          if ([c - W, c + 1, c + W, c - 1].some((q) => q >= 0 && q < N && L.cells[q] === T.PATH && isNode(q))) posts.push(c);
+        }
+      }
+    }
+    const signCount = L.clues.length, pillarRooms = L.rooms.map((rm, r) => (rm.lever ? r : -1)).filter((r) => r >= 0);
+    // Plaque and bell sit on each plot's wall, read from inside.
+    const base = [];
+    for (let r = 0; r < L.rooms.length; r++) {
+      const room = L.rooms[r], spots = [];
+      for (const c of room.cellList) {
+        if (L.cells[c] !== T.FLOOR || L.pillarAt[c]) continue;
+        for (const q of [c - W, c + 1, c + W, c - 1]) if (L.cells[q] === T.WALL && !spots.includes(q)) spots.push(q);
+      }
+      const taken = room.winches.map((w) => w.cell).concat(room.spin ? [room.spin.cell] : []);
+      const near = R.shuffle(spots.filter((q) => !taken.includes(q))).sort((a, b) => dist(a, room.doorCell) - dist(b, room.doorCell));
+      if (near.length < 3) return false;
+      base.push({ type: 'plaque', room: r, cell: near[0] }, { type: 'bell', room: r, cell: near[1] });
+      if (L.oracle) base.push({ type: 'oracle', room: r, cell: near[2] });
+      room.winches.forEach((w, i) => base.push({ type: 'winch', room: r, i, cell: w.cell }));
+      if (room.spin) base.push({ type: 'spin', room: r, cell: room.spin.cell });
+    }
+    function dist(a, b) { return Math.abs(a % W - b % W) + Math.abs(((a / W) | 0) - ((b / W) | 0)); }
+    // A corridor gate only makes sense between two hedges, not out on a lawn.
+    function narrow(c) {
+      const horiz = (c % W) % 2 === 0;
+      const side = horiz ? [c - W, c + W] : [c - 1, c + 1];
+      return side.every((q) => L.cells[q] !== T.PATH);
+    }
+
+    for (let attempt = 0; attempt < 120; attempt++) {
+      L.fixtures = []; L.fixtureAt.fill(null); L.gates = []; L.gateAt.fill(null); L.keys = []; L.keyAt.fill(null);
+      L.tools = []; L.toolAt.fill(null);
+      const put = (f) => { f.id = L.fixtures.length; L.fixtures.push(f); L.fixtureAt[f.cell] = f; };
+      base.forEach((f) => put(Object.assign({}, f)));
+      // Gates: one on every plot door, the rest scattered over corridor segments.
+      const gateCells = L.rooms.map((rm) => rm.doorCell).concat(R.shuffle(edges.filter((c) => dist(c, L.start) > 2 && narrow(c))).slice(0, R.int(4, 6)));
+      const nKeys = R.int(1, Math.min(3, gateCells.length - 2));
+      const nLev = R.int(1, 2);
+      const order = R.shuffle(gateCells.map((_, i) => i));
+      gateCells.forEach((c, i) => {
+        const rank = order.indexOf(i), isDoor = i < L.rooms.length;
+        const g = { id: i, c, door: isDoor };
+        if (rank < nKeys) { g.kind = 'key'; g.key = rank; }
+        else { g.kind = 'lever'; g.lever = (rank - nKeys) % nLev; g.open0 = isDoor ? false : R.r() < 0.45; }
+        L.gates.push(g); L.gateAt[c] = g;
+      });
+      L.gateLevers = nLev;
+      // Spread signs and levers over hedge posts, far apart from each other.
+      const chosen = [];
+      const farPost = () => {
+        let best = -1, bestD = -1;
+        for (let k = 0; k < 14; k++) {
+          const c = R.pick(posts);
+          if (chosen.includes(c)) continue;
+          let d = 99;
+          for (const o of chosen) d = Math.min(d, dist(c, o));
+          if (d > bestD) { bestD = d; best = c; }
+        }
+        if (best >= 0) chosen.push(best);
+        return best;
+      };
+      let bad = false;
+      for (let j = 0; j < nLev && !bad; j++) { const c = farPost(); if (c < 0) bad = true; else put({ type: 'lever', kind: 'gate', lever: j, cell: c }); }
+      for (const r of pillarRooms) { const c = farPost(); if (c < 0) bad = true; else put({ type: 'lever', kind: 'pillar', room: r, cell: c }); }
+      for (let i = 0; i < signCount && !bad; i++) {
+        // A clue about a rock is carved on that rock, inside the plot.
+        if (L.clues[i].t === 'near8') { put({ type: 'sign', clue: i, cross: false, cell: L.clues[i].cell, stone: true }); continue; }
+        const c = farPost();
+        if (c < 0) bad = true; else put({ type: 'sign', clue: i, cross: L.clues[i].cross, cell: c });
+      }
+      if (bad) continue;
+      // Keys lie at the ends of blind alleys where possible.
+      const ends = R.shuffle(nodes.filter((c) => c !== L.start && [c - W, c + 1, c + W, c - 1].filter((q) => L.cells[q] === T.PATH).length === 1));
+      const others = R.shuffle(nodes.filter((c) => c !== L.start && !ends.includes(c)));
+      const keySpots = ends.concat(others);
+      for (let k = 0; k < nKeys; k++) {
+        const key = { id: k, c: keySpots[k], gate: L.gates.find((g) => g.kind === 'key' && g.key === k).id };
+        L.keys.push(key); L.keyAt[key.c] = key;
+      }
+      // Garden tools lie about the hedges too.
+      L.toolCols.forEach((col, i) => {
+        const t = { id: i, col, c: keySpots[nKeys + i] };
+        L.tools.push(t); L.toolAt[t.c] = t;
+      });
+      if (L.tools.some((t) => t.c === undefined)) continue;
+      const nav = navSolve(L);
+      if (!nav.ok || nav.pulls < 1) continue;
+      L.nav = nav;
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- level plan ----------
+  // R2 is a second random stream for the tools, so gardens without tools grow as they always did.
+  function levelPlan(R, R2) {
+    const nRooms = R.r() < 0.55 ? 3 : 2;
+    const mechs = R.shuffle(['slide', 'push', 'leap', 'carry', 'twin']).slice(0, R.int(1, 3));
+    if (mechs.length === 1 && mechs[0] === 'carry') mechs.push(R.pick(['slide', 'push', 'leap']));
+    const solid = mechs.filter((m) => m !== 'carry');
+    const plain = solid.filter((m) => m !== 'twin');
+    const animals = R.shuffle(ANIMALS);
+    let ai = 0;
+    const leverRoom = R.r() < 0.4 ? R.int(0, nRooms - 1) : -1;
+    // This seed's gadgets: each goes into one or two plots, at most two per plot.
+    const gl = R.shuffle(['moss', 'pond', 'arrow', 'winch', 'spin', 'plate']).filter((g) => g !== 'moss' || mechs.includes('slide'))
+      .slice(0, R.weighted([0, 1, 2, 3], [1, 3, 3, 2]));
+    const gadgets = [];
+    for (let r = 0; r < nRooms; r++) gadgets.push({});
+    for (const g of gl) {
+      const fit = R.shuffle(gadgets.map((_, r) => r)).filter((r) => Object.keys(gadgets[r]).length < 2 && !(g === 'plate' && r === leverRoom));
+      fit.slice(0, R.r() < 0.4 ? 2 : 1).forEach((r) => { gadgets[r][g] = true; });
+    }
+    const numbers = R.r() < 0.5, oracle = R.r() < 0.3;
+    const tools = [];
+    if (R2.r() < 0.5) {
+      const kind = R2.weighted(['both', 'cans', 'hoe'], [6, 3, 1.5]);
+      if (kind !== 'hoe') for (const col of R2.shuffle([1, 2, 3]).slice(0, R2.int(1, 2))) tools.push(col);
+      if (kind !== 'cans') tools.push(0);
+      // Beds go to the plots with the fewest other gadgets, to keep those plots solvable.
+      const few = R2.shuffle(gadgets.map((_, r) => r)).sort((a, b) => Object.keys(gadgets[a]).length - Object.keys(gadgets[b]).length);
+      few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([1, 2, 3], [2, 5, 2]); });
+    }
+    const rooms = [];
+    for (let r = 0; r < nRooms; r++) {
+      const cnt = R.int(2, 3);
+      const uniform = R.r() < 0.45 ? R.pick(mechs) : null;
+      let ms = [];
+      for (let k = 0; k < cnt; k++) ms.push(uniform || R.pick(mechs));
+      let carried = false;
+      ms = ms.map((m) => { if (m !== 'carry') return m; if (carried) return R.pick(solid); carried = true; return m; });
+      if (!ms.some((m) => m !== 'carry')) ms[0] = R.pick(solid);
+      const size = R.pick([[5, 5], [5, 5], [5, 5], [7, 3]]);
+      rooms.push({
+        w: size[0], h: size[1], mechs: ms, animals: animals.slice(ai, ai + cnt), lever: r === leverRoom,
+        gadgets: gadgets[r], nums: R.shuffle([1, 2, 3, 4, 5]).slice(0, cnt), tools,
+      });
+      ai += cnt;
+    }
+    // Every promised movement rule must show up somewhere.
+    mechs.forEach((m, i) => {
+      if (rooms.some((rm) => rm.mechs.includes(m))) return;
+      const rm = rooms[i % nRooms];
+      const k = m === 'carry' ? rm.mechs.length - 1 : 0;
+      if (m === 'carry' && rm.mechs.includes('carry')) return;
+      rm.mechs[k] = m;
+      if (!rm.mechs.some((x) => x !== 'carry')) rm.mechs[0] = R.pick(solid);
+    });
+    // Brass statues only work as exactly one pair; a plate garden holds no wooden statue.
+    for (const rm of rooms) {
+      const fill = () => (plain.length ? R.pick(plain) : 'push');
+      const tw = rm.mechs.filter((m) => m === 'twin').length;
+      if (tw === 1 && rm.mechs.length === 2 && rm.mechs.includes('carry')) rm.mechs = ['twin', 'twin'];
+      else if (tw === 1) rm.mechs[rm.mechs.findIndex((m) => m !== 'twin' && m !== 'carry')] = 'twin';
+      else if (tw === 3) rm.mechs[2] = fill();
+      if (rm.gadgets.plate) rm.mechs = rm.mechs.map((m) => (m === 'carry' ? fill() : m));
+    }
+    const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
+    const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
+    const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
+    if (tools.length) {
+      lang.push('bedcount', 'bedrow', 'bednear', 'onbed');
+      for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
+    }
+    return { nRooms, rooms, lang, numbers, oracle, tools, minDepth: R.int(5, 8), maxClues: 9 };
+  }
+
+  const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
+  const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums' };
+
+  function tryBuild(seed) {
+    work = 0;
+    try { return tryBuild1(seed); } catch (e) { if (e === BUST) return null; throw e; }
+  }
+  function tryBuild1(seed) {
+    const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)));
+    const L = buildWorld(R, plan);
+    if (!L) return null;
+    L.numbers = plan.numbers; L.oracle = plan.oracle; L.toolCols = plan.tools;
+    const RD = [];
+    for (let r = 0; r < plan.nRooms; r++) {
+      let ok = false;
+      for (let attempt = 0; attempt < 25 && !ok; attempt++) {
+        clearRoom(L, r);
+        if (!fillRoom(R, L, r, plan.rooms[r])) continue;
+        const sol = solveRoom(L, r);
+        if (!sol) continue;
+        const startKey = sol.states[0].akey;
+        let pool = sol.arrs.filter((a) => a.dD >= 2 && a.key !== startKey);
+        // Pillars must matter: the answer cannot be reached with the lever or plate out of use.
+        // Winch and turntable should matter too, where that leaves enough answers to pick from.
+        const room = L.rooms[r];
+        const offs = [];
+        if (room.lever) offs.push({ off: { lever: true }, hard: true });
+        if (room.plate >= 0) offs.push({ off: { plate: true }, hard: true });
+        if (room.beds.length) offs.push({ off: { tools: true }, hard: true });
+        if (room.winches.length) offs.push({ off: { winch: true } });
+        if (room.spin) offs.push({ off: { spin: true } });
+        for (const o of offs) {
+          const without = solveRoom(L, r, o.off);
+          if (!without) continue;
+          const kept = pool.filter((a) => !without.byKey.has(a.key));
+          if (o.hard || kept.length >= 4) pool = kept;
+        }
+        if (pool.length < 4) continue;
+        pool.sort((a, b) => b.dD - a.dD);
+        sol.pool = pool.slice(0, Math.max(3, Math.ceil(pool.length * 0.4)));
+        RD[r] = sol; ok = true;
+      }
+      if (!ok) return null;
+    }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const target = startPos(L), picks = [];
+      let depth = 0;
+      for (let r = 0; r < plan.nRooms; r++) {
+        const a = R.pick(RD[r].pool);
+        picks.push(a); depth += a.dD;
+        L.rooms[r].slots.forEach((s, j) => { target[s] = a.arr[j]; });
+      }
+      if (depth < plan.minDepth) continue;
+      const clues = chooseClues(R, L, RD, target, plan.lang, plan.maxClues);
+      if (!clues) continue;
+      const ghosts = L.rooms.map((_, r) => ghostCount(L, RD, clues, target, r));
+      if (!ghosts.some((g) => g > 0)) continue;
+      L.clues = clues;
+      if (!placeMaze(R, L)) continue;
+      clues.forEach((c) => { c.text = clueText(L, c); });
+      const mechs = Array.from(new Set(L.statues.map((s) => s.mech))).sort();
+      const types = Array.from(new Set(clues.map((c) => c.t))).sort();
+      const hasLever = L.rooms.some((rm) => rm.lever);
+      const firstCross = clues.find((c) => c.cross).t;
+      const gadgets = Object.keys(GADGET).filter((g) => L.rooms.some((rm) => rm.gadgets.includes(g)));
+      const extras = (hasLever ? ['Pillars'] : []).concat(gadgets.map((g) => GADGET[g].name));
+      L.seed = seed; L.target = target;
+      L.solution = picks.map((a, r) => pathTo(RD[r], a.sD));
+      L.mechs = mechs; L.gadgets = gadgets;
+      L.fingerprint = mechs.join('+') + '|' + types.join(',') + (hasLever ? '|pillars' : '') + (gadgets.length ? '|' + gadgets.join('+') : '') + (L.numbers ? '|num' : '') + (L.toolCols.length ? '|tools' + L.toolCols.join('') : '');
+      L.typeName = mechs.map((m) => MECH_ADJ[m]).join(' & ') + ' ' + TYPE_NOUN[firstCross] + (extras.length ? ' with ' + extras.join(', ') : '');
+      L.stats = {
+        work, depth, ghosts, clues: clues.length, cross: clues.filter((c) => c.cross).length,
+        reachable: RD.map((d) => d.arrs.length),
+        ambiguous: countSolutions(L, RD, clues, target, 2).V.map((v) => v.length),
+        gates: L.gates.length, keys: L.keys.length, gateLevers: L.gateLevers, pulls: L.nav.pulls, navStates: L.nav.states,
+      };
+      return L;
+    }
+    return null;
+  }
+
+  // One seed number always grows the same garden, on any device. Rules, layout and clues all come from it.
+  function generate(seedId) {
+    for (let attempt = 0; attempt < 4000; attempt++) {
+      const L = tryBuild(mix(seedId, 0x5eed, attempt));
+      if (L) { L.id = seedId; return L; }
+    }
+    return null;
+  }
+
+  const Core = {
+    T, MECH, GADGET, FLOWERS, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
+    makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
+    evalClue, clueText, statueLabel, solveRoom, navSolve, generate, tryBuild, mix,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = Core;
+  else root.Core = Core;
+})(typeof self !== 'undefined' ? self : this);

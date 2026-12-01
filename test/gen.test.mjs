@@ -1,0 +1,94 @@
+// Generates many levels, replays each stored solution through the world rules,
+// and reports timing and variety. Run: node test/gen.test.mjs [count]
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const C = require('../src/core.js');
+
+const count = Number(process.argv[2] || 40);
+let worst = 0, total = 0, fails = 0, withTools = 0;
+const tally = {}, tally2 = {}, gad = {}, ct = {};
+
+function ascii(L) {
+  const rows = [];
+  for (let y = 0; y < L.H; y++) {
+    let s = '';
+    for (let x = 0; x < L.W; x++) {
+      const c = y * L.W + x, t = L.cells[c];
+      const st = L.statues.findIndex((q) => q.start === c);
+      const f = L.fixtureAt[c];
+      if (f) s += { sign: f.cross ? 'X' : 's', plaque: 'p', bell: 'b', lever: f.kind === 'gate' ? 'L' : 'P' }[f.type] || '?';
+      else if (L.gateAt[c]) s += L.gateAt[c].kind === 'key' ? 'K' : (L.gateAt[c].open0 ? 'g' : 'G');
+      else if (L.keyAt[c]) s += 'k';
+      else if (L.toolAt[c]) s += 'T';
+      else if (c === L.start) s += '*';
+      else if (st >= 0) s += L.statues[st].mech[0].toUpperCase();
+      else if (L.pillarAt[c]) s += 'o';
+      else if (t === C.T.ROCK) s += '@';
+      else if (L.bedAt[c] >= 0) s += 'B';
+      else if (L.pond[c]) s += '~';
+      else if (L.moss[c]) s += 'm';
+      else if (L.arrow[c] >= 0) s += '^>v<'[L.arrow[c]];
+      else if (L.rooms.some((rm) => rm.plate === c)) s += '=';
+      else if (t === C.T.FLOOR) s += L.flower[c] ? String(L.flower[c]) : '.';
+      else if (t === C.T.DOOR) s += '_';
+      else if (t === C.T.PATH) s += ' ';
+      else s += '#';
+    }
+    rows.push(s);
+  }
+  return rows.join('\n');
+}
+
+for (let n = 1; n <= count; n++) {
+  const t0 = performance.now();
+  const L = C.generate(n * 7919);
+  const ms = performance.now() - t0;
+  total += ms; worst = Math.max(worst, ms);
+  if (!L) { fails++; console.log('level', n, 'FAILED to generate'); continue; }
+  const again = C.generate(n * 7919);
+  if (again.fingerprint !== L.fingerprint || again.target.join() !== L.target.join() || again.clues.map((c) => c.text).join() !== L.clues.map((c) => c.text).join()) { fails++; console.log('seed', n * 7919, 'NOT deterministic'); }
+  tally[L.fingerprint] = (tally[L.fingerprint] || 0) + 1;
+
+  let pos = C.startPos(L), lever = L.lever0.slice();
+  let bad = '';
+  L.solution.forEach((moves) => {
+    for (const m of moves) {
+      const a = m.t === 'carry' ? { t: 'put', s: m.s, c: m.c } : m;
+      const res = C.act(L, pos, lever, a, m.n);
+      if (!res) { bad = 'illegal ' + m.t; break; }
+      pos = res.pos; lever = res.lever;
+      for (const k of moves) tally2[k.t] = (tally2[k.t] || 0);
+      tally2[m.t] = (tally2[m.t] || 0) + 1;
+    }
+  });
+  for (const g of L.gadgets) gad[g] = (gad[g] || 0) + 1;
+  for (const c of L.clues) ct[c.t] = (ct[c.t] || 0) + 1;
+  for (const s of L.statues) if (s.mech === 'twin' && s.twin < 0) bad = bad || 'lone twin';
+  if (!bad && pos.join() !== L.target.join()) bad = 'solution misses target';
+  if (!bad && !L.clues.every((c) => C.evalClue(L, pos, c))) bad = 'clues false at target';
+  if (!bad && L.clues.every((c) => C.evalClue(L, C.startPos(L), c))) bad = 'solved at start';
+  if (!bad && L.toolCols.length) {
+    withTools++;
+    const beds = L.rooms.flatMap((rm) => rm.beds);
+    if (!beds.length) bad = 'tools but no flowerbed';
+    else if (L.rooms.some((rm) => rm.beds.length && rm.beds.every((b) => L.target[b.slot] === b.start))) bad = 'flowerbeds never tended';
+    else if (L.tools.length !== L.toolCols.length) bad = 'tool not placed';
+  }
+  if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
+  if (!bad && L.gates.filter((g) => g.door).some((g) => C.gateOpen(g, 0, 0))) bad = 'plot not gated';
+  if (bad) { fails++; console.log('level', n, 'BAD:', bad); }
+
+  if (n <= 4 || n === count) {
+    console.log(`\n== Seed ${L.id}: ${L.typeName}  [${L.fingerprint}]  ${ms.toFixed(0)} ms`);
+    console.log(ascii(L));
+    console.log('stats', JSON.stringify(L.stats));
+    for (const c of L.clues) console.log(c.cross ? ' X' : ' s', c.text);
+  }
+}
+const distinct = Object.keys(tally).length;
+console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
+console.log('solution moves', JSON.stringify(tally2));
+console.log('gadgets', JSON.stringify(gad), 'gardens with tools', withTools);
+console.log('clue types', JSON.stringify(ct));
+console.log(`avg ${(total / count).toFixed(0)} ms, worst ${worst.toFixed(0)} ms`);
+process.exit(fails ? 1 : 0);

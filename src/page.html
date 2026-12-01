@@ -1,0 +1,190 @@
+<title>Riddle Gardens</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap">
+<style>
+  /* Layout: full-screen 3D garden; paper cards float over it, thumb controls in the bottom corners. */
+  :root {
+    --meadow: #86b871;
+    --paper: #fdf7e6;
+    --ink: #33402c;
+    --ink-soft: #6b775f;
+    --moss: #2f5d3a;
+    --sun: #f2b84b;
+    --berry: #b4553c;
+    --line: rgba(51, 64, 44, 0.16);
+    --display: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+    --body: "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --gutter-l: max(16px, env(safe-area-inset-left, 0px));
+    --gutter-r: max(16px, env(safe-area-inset-right, 0px));
+    color-scheme: light;
+  }
+  html, body { height: 100%; }
+  body {
+    background: var(--meadow); color: var(--ink); font-family: var(--body); font-size: 16px;
+    overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; -webkit-tap-highlight-color: transparent; }
+  button:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+
+  #hud {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); left: var(--gutter-l); right: var(--gutter-r);
+    display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; pointer-events: none;
+  }
+  .tag {
+    background: var(--paper); border-radius: 16px; padding: 8px 14px; min-width: 0;
+    box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35); pointer-events: auto;
+  }
+  .tag h1 { font: 600 1.05rem/1.15 var(--display); margin: 0; color: var(--moss); }
+  .tag p { margin: 2px 0 0; font-size: 0.8rem; color: var(--ink-soft); }
+  #typeName { font-weight: 700; color: var(--ink); }
+  #keys:empty, #mp:empty { display: none; }
+  #mp { font-weight: 700; color: var(--moss); }
+  #qr { display: block; width: 220px; height: 220px; margin: 4px auto 12px; background: #fff; border-radius: 12px; image-rendering: pixelated; }
+  .link { word-break: break-all; user-select: all; -webkit-user-select: all; }
+  .mprow { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; }
+  .key { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; margin-left: 4px; vertical-align: -0.05em; box-shadow: 0 0 0 2px var(--paper), 0 0 0 3px var(--line); }
+  .tools { display: flex; gap: 8px; pointer-events: auto; flex: none; }
+  .tools button {
+    width: 46px; height: 46px; border-radius: 50%; background: var(--paper); font-size: 1.3rem; line-height: 1;
+    box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35);
+  }
+  #belt {
+    position: fixed; right: var(--gutter-r); bottom: calc(env(safe-area-inset-bottom, 0px) + 132px);
+    display: flex; flex-direction: column; gap: 10px; align-items: center;
+  }
+  #belt:empty { display: none; }
+  #belt button {
+    width: 50px; height: 50px; border-radius: 50%; background: var(--paper); font-size: 1.35rem; line-height: 1;
+    box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35); border: 4px solid var(--paper); opacity: 0.8;
+  }
+  #belt button.on { border-color: var(--sun); opacity: 1; transform: scale(1.12); }
+  .tools button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(47, 93, 58, 0.35); }
+
+  #stick {
+    position: fixed; width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%;
+    background: rgba(253, 247, 230, 0.28); border: 2px solid rgba(253, 247, 230, 0.7); pointer-events: none;
+  }
+  #knob {
+    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; border-radius: 50%;
+    background: var(--paper); transform: translate(-50%, -50%); box-shadow: 0 2px 0 rgba(47, 93, 58, 0.4);
+  }
+  #act {
+    position: fixed; right: var(--gutter-r); bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+    width: 104px; height: 104px; border-radius: 50%; background: var(--paper); color: var(--ink-soft);
+    font: 600 1.05rem/1.1 var(--display); box-shadow: 0 5px 0 rgba(47, 93, 58, 0.4); opacity: 0.75;
+    touch-action: none; padding: 8px;
+  }
+  #act.live { background: var(--sun); color: #3d2c06; opacity: 1; }
+  #act:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(47, 93, 58, 0.4); }
+  #hint {
+    position: fixed; left: var(--gutter-l); bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
+    font-size: 0.82rem; color: #f4fbe9; text-shadow: 0 1px 2px rgba(30, 60, 30, 0.6); max-width: 46vw; pointer-events: none;
+  }
+
+  .card {
+    background: var(--paper); border-radius: 22px; box-shadow: 0 6px 0 rgba(47, 93, 58, 0.4), 0 18px 40px rgba(30, 60, 30, 0.25);
+    padding: 18px 20px 20px;
+  }
+  .card h2 { font: 600 1.25rem/1.2 var(--display); color: var(--moss); margin: 0 0 8px; text-wrap: balance; }
+  .card h3 { font: 600 0.78rem/1.2 var(--display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); margin: 16px 0 6px; }
+  .card p { margin: 0 0 8px; line-height: 1.45; }
+  .clue { font-size: 1.08rem; font-weight: 700; }
+  .dim { color: var(--ink-soft); font-size: 0.9rem; }
+  .state { font-weight: 700; }
+  .state.yes, li.yes span { color: var(--moss); }
+  .state.no { color: var(--berry); }
+  .rules, .cluelist { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .rules li { line-height: 1.4; padding-left: 14px; position: relative; }
+  .rules li::before { content: ""; position: absolute; left: 0; top: 0.6em; width: 6px; height: 6px; border-radius: 50%; background: var(--sun); }
+  .cluelist li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.4; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .cluelist li span { font-weight: 700; width: 1em; flex: none; }
+  .cluelist li div { min-width: 0; }
+  .cluelist small { display: block; color: var(--ink-soft); font-size: 0.74rem; letter-spacing: 0.04em; text-transform: uppercase; }
+  .primary {
+    display: block; width: 100%; margin-top: 12px; padding: 13px 16px; border-radius: 14px; background: var(--moss); color: var(--paper);
+    font: 600 1.05rem var(--display); box-shadow: 0 4px 0 rgba(20, 50, 28, 0.6);
+  }
+  .quiet { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; border-radius: 14px; background: transparent; border: 2px solid var(--line); font-weight: 700; color: var(--ink-soft); }
+
+  .seed { font-family: var(--display); color: var(--moss); font-size: 1.1rem; letter-spacing: 0.04em; }
+  .seedrow { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  .seedrow label { font-weight: 700; color: var(--ink-soft); }
+  .seedrow input {
+    flex: 1; min-width: 0; width: 6em; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--line); background: #fffdf5;
+    color: var(--ink); font: 600 1.05rem var(--display); letter-spacing: 0.06em; -webkit-user-select: text; user-select: text;
+  }
+  .seedrow input:focus-visible { outline: 3px solid var(--sun); outline-offset: 1px; }
+  .seedrow button { padding: 11px 18px; border-radius: 12px; background: var(--sun); color: #3d2c06; font: 600 1rem var(--display); }
+  #dialog {
+    position: fixed; left: var(--gutter-l); right: var(--gutter-r); bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+    max-width: 520px; margin: 0 auto;
+  }
+  #notes {
+    position: fixed; left: var(--gutter-l); right: var(--gutter-r); top: calc(env(safe-area-inset-top, 0px) + 66px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 20px); max-width: 520px; margin: 0 auto; overflow-y: auto; -webkit-user-select: text; user-select: text;
+  }
+  #toast {
+    position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 124px);
+    background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 999px; font-weight: 700; font-size: 0.92rem;
+    max-width: calc(100% - 32px); text-align: center; pointer-events: none;
+  }
+  #veil {
+    position: fixed; inset: 0; background: var(--meadow); display: flex; align-items: center; justify-content: center;
+    font: 600 1.3rem var(--display); color: var(--paper); text-shadow: 0 2px 0 rgba(47, 93, 58, 0.5); text-align: center; padding: 24px;
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<canvas id="view" aria-label="The garden"></canvas>
+
+<div id="hud">
+  <div class="tag">
+    <h1 id="levelName">Riddle Gardens</h1>
+    <p><span id="typeName"></span></p>
+    <p id="progress"></p>
+    <p id="keys"></p>
+    <p id="mp"></p>
+  </div>
+  <div class="tools">
+    <button id="undo" type="button" aria-label="Undo last move" title="Undo">↶</button>
+    <button id="book" type="button" aria-label="Open notebook" title="Notebook">📒</button>
+  </div>
+</div>
+
+<div id="stick" hidden><div id="knob"></div></div>
+<div id="hint">Drag anywhere to walk</div>
+<div id="belt" aria-label="Garden tools"></div>
+<button id="act" type="button">·</button>
+<div id="toast" role="status" hidden></div>
+
+<div id="dialog" class="card" role="dialog" aria-labelledby="dialogTitle" hidden>
+  <h2 id="dialogTitle"></h2>
+  <div id="dialogBody"></div>
+  <button id="dialogBtn" class="primary" type="button">Close</button>
+</div>
+
+<div id="notes" class="card" role="dialog" aria-labelledby="notesTitle" hidden>
+  <h2 id="notesTitle"></h2>
+  <div id="notesBody"></div>
+  <button id="notesClose" class="primary" type="button">Back to the garden</button>
+  <form id="seedForm" class="seedrow">
+    <label for="seedInput">Go to seed</label>
+    <input id="seedInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocomplete="off">
+    <button type="submit">Go</button>
+  </form>
+  <button id="skip" class="quiet" type="button">New random garden</button>
+  <button id="blur" class="quiet" type="button">Tilt-shift blur: on</button>
+</div>
+
+<div id="veil"><span id="veilText">Growing a garden…</span></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+/*__CORE__*/
+</script>
+<script>
+/*__GAME__*/
+</script>
