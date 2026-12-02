@@ -633,7 +633,8 @@
     wind.dir.value.set(Math.cos(th.wind) * th.breeze, Math.sin(th.wind) * th.breeze);
   }
 
-  // Seeds and leaves riding the breeze. They live in a box that follows the camera and wrap round it.
+  // Seeds and leaves riding the breeze. Each keeps its own place in the world; one that leaves the
+  // box around the camera comes back in on the far side.
   let drift = null;
   function buildDrift() {
     if (drift) drift.mesh.material.dispose();
@@ -653,14 +654,14 @@
     if (!drift) return;
     const wx = wind.dir.value.x, wz = wind.dir.value.y, t = now / 1000, o = drift.dummy;
     drift.items.forEach((p, i) => {
-      const gust = 0.6 + 0.5 * Math.sin(t * 0.45 - ((camX + p.x) * wx + (camZ + p.z) * wz) * 0.22);
+      const gust = 0.6 + 0.5 * Math.sin(t * 0.45 - (p.x * wx + p.z * wz) * 0.22);
       p.x += wx * p.sp * gust * 1.6 * dt + Math.sin(t * 1.1 + p.ph) * 0.25 * dt;
       p.z += wz * p.sp * gust * 1.6 * dt + Math.cos(t * 0.9 + p.ph) * 0.25 * dt;
       p.y += Math.sin(t * 0.8 + p.ph * 2) * 0.18 * dt - (p.leaf ? 0.05 * dt : 0);
-      if (p.x > 14) p.x -= 28; else if (p.x < -14) p.x += 28;
-      if (p.z > 9) p.z -= 22; else if (p.z < -13) p.z += 22;
+      p.x = camX + ((((p.x - camX + 14) % 28) + 28) % 28) - 14;
+      p.z = camZ + ((((p.z - camZ + 13) % 22) + 22) % 22) - 13;
       if (p.y < 0.3) p.y = 2.6; else if (p.y > 2.8) p.y = 0.4;
-      o.position.set(camX + p.x, p.y, camZ + p.z);
+      o.position.set(p.x, p.y, p.z);
       if (p.leaf) { o.rotation.set(t * 1.7 * p.sp + p.ph, t * 1.1 + p.ph, p.ph); o.scale.set(p.size, p.size * 0.55, p.size); }
       else { o.rotation.set(-0.9, 0, t * 0.6 + p.ph); o.scale.setScalar(p.size * (0.85 + 0.15 * Math.sin(t * 3 + p.ph))); }
       o.updateMatrix(); drift.mesh.setMatrixAt(i, o.matrix);
