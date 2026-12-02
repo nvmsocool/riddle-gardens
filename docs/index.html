@@ -101,6 +101,7 @@
   .card h3 { font: 600 0.78rem/1.2 var(--display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); margin: 16px 0 6px; }
   .card p { margin: 0 0 8px; line-height: 1.45; }
   .clue { font-size: 1.08rem; font-weight: 700; }
+  .saying { font: 500 1.3rem/1.35 var(--display); color: var(--ink); text-wrap: balance; padding: 6px 0 4px; }
   .dim { color: var(--ink-soft); font-size: 0.9rem; }
   .state { font-weight: 700; }
   .state.yes, li.yes span { color: var(--moss); }
@@ -1519,6 +1520,7 @@
   };
   const WALL_H = 0.5, PR = 0.27;
   // Set per garden by its theme (see "theme" below).
+  let spinMesh = new Map();
   let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), toyKind = 0, toyMesh = null;
   const KEY_HEX = [0xd94f4f, 0x4f7fd9, 0x48a868], KEY_CSS = ['#d94f4f', '#4f7fd9', '#48a868'];
   const LEVER_HEX = [0x2bb3a3, 0xd15fa8];
@@ -2237,6 +2239,29 @@
         around(c * w + (r % 2 ? th.brick.bond * w : 0) + 3, r * h + 3, () => { g.fillStyle = grey(v); rrect(g, 0, 0, w - 6, h - 6, 5); g.fill(); });
       }
     });
+    // The turntable's top: a ring, four slabs, and arrows showing which way it turns.
+    {
+      const S = 256, cv = document.createElement('canvas');
+      cv.width = cv.height = S;
+      const g = cv.getContext('2d'), c = S / 2;
+      g.fillStyle = grey(236); g.fillRect(0, 0, S, S);
+      for (let i = 0; i < 26; i++) { g.fillStyle = grey(f(218, 250)); g.beginPath(); g.arc(f(0, S), f(0, S), f(3, 9), 0, 7); g.fill(); }
+      g.strokeStyle = grey(168); g.lineWidth = 9;
+      g.beginPath(); g.arc(c, c, c - 8, 0, 7); g.stroke();
+      g.lineWidth = 5;
+      g.beginPath(); g.moveTo(c, 10); g.lineTo(c, S - 10); g.moveTo(10, c); g.lineTo(S - 10, c); g.stroke();
+      g.beginPath(); g.arc(c, c, 16, 0, 7); g.fillStyle = grey(176); g.fill();
+      g.strokeStyle = g.fillStyle = grey(188); g.lineWidth = 7; g.lineCap = 'round';
+      for (let k = 0; k < 4; k++) {
+        g.save(); g.translate(c, c); g.rotate(k * Math.PI / 2);
+        g.beginPath(); g.arc(0, 0, c * 0.58, 0.35, 1.15); g.stroke();
+        const ax = Math.cos(1.15) * c * 0.58, ay = Math.sin(1.15) * c * 0.58;
+        g.translate(ax, ay); g.rotate(1.15 + Math.PI / 2);
+        g.beginPath(); g.moveTo(12, 0); g.lineTo(-8, -11); g.lineTo(-8, 11); g.closePath(); g.fill();
+        g.restore();
+      }
+      themeTex.spin = new THREE.CanvasTexture(cv);
+    }
     themeTex.water = tileTex((g, S, around) => {
       g.fillStyle = grey(232); g.fillRect(0, 0, S, S);
       g.lineWidth = 3; g.lineCap = 'round';
@@ -2555,7 +2580,7 @@
     scene.add(world);
     batches = new Map();
     statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; keyMesh = []; toolMesh = []; bedMesh = []; anims.length = 0;
-    tickers = []; lowCell = new Set(); toyMesh = null;
+    tickers = []; lowCell = new Set(); toyMesh = null; spinMesh = new Map();
     const R = C.makeRng(L.seed ^ 0x51ed), f = (a, b) => a + R.r() * (b - a);
     const plan = planMarvels(C.makeRng(C.mix(L.seed, 0x3a7e1, 2)));
     const W = L.W, H = L.H, shadows = [];
@@ -2641,11 +2666,13 @@
       }
       room.beds.forEach(buildBed);
       if (room.spin) {
-        const q = room.spin.cells;
-        const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.05, 36), mat(0xd9d0b8));
-        disc.position.set(cellX(q[0]) + 0.5, 0.0, cellY(q[0]) + 0.5); world.add(disc);
-        const rimM = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.0, 36), new THREE.MeshBasicMaterial({ color: 0x8a8068, side: THREE.DoubleSide }));
-        rimM.rotation.x = -Math.PI / 2; rimM.position.set(cellX(q[0]) + 0.5, 0.03, cellY(q[0]) + 0.5); world.add(rimM);
+        const q = room.spin.cells, table = new THREE.Group();
+        table.position.set(cellX(q[0]) + 0.5, 0, cellY(q[0]) + 0.5);
+        table.add(new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.05, 36), mat(shade(th.wall, 0.8))));
+        const top = new THREE.Mesh(new THREE.CircleGeometry(1.0, 36), mat(th.wall, { tex: 'spin' }));
+        top.rotation.x = -Math.PI / 2; top.position.y = 0.028; table.add(top);
+        world.add(table);
+        spinMesh.set(room.spin, table);
       }
     });
     // The woods outside the garden wall, in this theme's kind of tree.
@@ -2896,7 +2923,7 @@
       if (q >= 0) st.carry[q] = ctx.key;
     };
     if (a.t === 'move' || a.t === 'winch' || a.t === 'spin') {
-      if (mine) apply(a.res, a.t === 'move' ? a.s : -1);
+      if (mine && a.t !== 'spin') apply(a.res, a.t === 'move' ? a.s : -1);
       else { const old = st.pos; st.pos = a.res.pos; st.lever = a.res.lever; moves++; tween(old); refresh(); }
     } else if (a.t === 'pick') {
       st.pos[a.s] = -1; setHeld(a.s);
@@ -2935,17 +2962,39 @@
 
   // Slide every statue that changed tile from where it was in `old` to where it is now.
   function tween(old) {
-    const list = [];
+    const list = [], arcs = [];
     L.statues.forEach((_, q) => {
       const from = old[q], to = st.pos[q];
       if (!(to >= 0)) return;
-      if (from >= 0 && from !== to) list.push([statueMesh[q], cellX(from), cellY(from), cellX(to), cellY(to)]);
+      const sp = L.rooms[L.statues[q].room].spin;
+      if (from >= 0 && from !== to && sp && sp.cells.includes(from) && sp.cells.includes(to)) arcs.push({ mesh: statueMesh[q], sp, fx: cellX(from), fz: cellY(from), tx: cellX(to), tz: cellY(to) });
+      else if (from >= 0 && from !== to) list.push([statueMesh[q], cellX(from), cellY(from), cellX(to), cellY(to)]);
       else statueMesh[q].position.set(cellX(to), 0, cellY(to));
     });
     if (list.length) animate(0.2, (k) => {
       const e = k * (2 - k);
       for (const m of list) m[0].position.set(m[1] + (m[3] - m[1]) * e, 0, m[2] + (m[4] - m[2]) * e);
     });
+    if (arcs.length) {
+      // Statues on a turntable ride round with it. The first one tells which way it turned.
+      const tables = new Map();
+      for (const a of arcs) {
+        const cx = cellX(a.sp.cells[0]) + 0.5, cz = cellY(a.sp.cells[0]) + 0.5;
+        a.cx = cx; a.cz = cz; a.dx = a.fx - cx; a.dz = a.fz - cz;
+        if (!tables.has(a.sp)) tables.set(a.sp, Math.abs(cx - a.dz - a.tx) + Math.abs(cz + a.dx - a.tz) < 0.01 ? 1 : -1);
+        a.dir = tables.get(a.sp);
+      }
+      const start = new Map();
+      tables.forEach((dir, sp) => { const t = spinMesh.get(sp); if (t) start.set(sp, t.rotation.y); });
+      animate(0.55, (k) => {
+        const e = k * k * (3 - 2 * k);
+        tables.forEach((dir, sp) => { const t = spinMesh.get(sp); if (t) t.rotation.y = start.get(sp) - dir * e * Math.PI / 2; });
+        for (const a of arcs) {
+          const ang = a.dir * e * Math.PI / 2, c = Math.cos(ang), sn = Math.sin(ang);
+          a.mesh.position.set(a.cx + a.dx * c - a.dz * sn, 0, a.cz + a.dx * sn + a.dz * c);
+        }
+      }, () => { for (const a of arcs) a.mesh.position.set(a.tx, 0, a.tz); });
+    }
   }
 
   // Take on the result of Core.act and glide every statue that moved to its new tile.
@@ -3498,6 +3547,33 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
   }
 
+  // A saying for the garden gate, put together from the seed: a sentence shape, then words to fill it.
+  function zenSaying(seed) {
+    const R = C.makeRng(C.mix(seed, 0x2e11, 9));
+    const one = (list, not) => { let w = R.pick(list); for (let i = 0; i < 6 && w === not; i++) w = R.pick(list); return w; };
+    const N = ['stone', 'hedge', 'gate', 'key', 'moss', 'pond', 'seed', 'bell', 'path', 'sign', 'root', 'lantern', 'shadow', 'wind', 'statue', 'leaf', 'well', 'stream'];
+    const AB = ['patience', 'stillness', 'the answer', 'the way', 'silence', 'harmony', 'the question', 'nothing at all', 'its own place'];
+    const V = ['waits', 'listens', 'opens', 'grows', 'turns', 'rests', 'returns', 'bends', 'stays'];
+    const VB = ['hurry', 'argue', 'wander', 'ask', 'boast', 'cling', 'explain itself', 'count the hours'];
+    const ADJ = ['quiet', 'crooked', 'patient', 'hidden', 'small', 'old', 'unmoved', 'wandering', 'heavy'];
+    const DO = ['Move', 'Turn', 'Carry', 'Water', 'Follow', 'Watch'], SIT = ['sit with', 'look at', 'thank', 'forget', 'walk around'];
+    const n = one(N), n2 = one(N, n), ab = one(AB), v = one(V), v2 = one(V, v), adj = one(ADJ), adj2 = one(ADJ, adj);
+    const shapes = [
+      () => 'The ' + n + ' does not ' + one(VB) + '. It ' + v + '.',
+      () => adj + ' ' + n + ', ' + adj2 + ' ' + n2 + ': both find ' + ab + '.',
+      () => one(DO) + ' the ' + n + ' once. Then ' + one(SIT) + ' it twice.',
+      () => 'Where the ' + n + ' ' + v + ', ' + ab + ' ' + v2 + '.',
+      () => 'The gardener who chases the ' + n + ' and the ' + n2 + ' moves neither.',
+      () => 'Ask the ' + n + ' nothing, and it will show you ' + ab + '.',
+      () => 'Even the ' + adj + ' ' + n + ' ' + v + ' when the ' + n2 + ' ' + v2 + '.',
+      () => 'To find ' + ab + ', first lose the ' + n + '.',
+      () => 'The ' + n + ' was here before the ' + n2 + '. It is in no hurry.',
+      () => 'One ' + adj + ' step moves the ' + n + ' further than ten ' + adj2 + ' ones.',
+    ];
+    const t = R.pick(shapes)();
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+
   // ---------- level flow ----------
   function startLevel(seedId) {
     $('veil').hidden = false;
@@ -3532,14 +3608,7 @@
         $('joinRetry').onclick = () => { location.reload(); };
         return;
       }
-      showDialog('Garden #' + seedId + ': ' + L.typeName,
-        '<p class="clue">' + L.rooms.length + ' statue gardens lie locked inside these hedges. Every statue has one right place.</p>' +
-        '<ul class="rules"><li>Signs hidden on the hedges say where the statues belong.</li>' +
-        '<li>Gates bar the way. Find keys for the locked ones, pull levers for the rest.</li>' +
-        '<li>A stone tablet 📖 inside each garden says how its statues move.</li>' +
-        (L.tools.length ? '<li>Garden tools lie among the hedges. Walk over one to take it, then tap it on the right to hold it.</li>' : '') +
-        '<li>Drag to walk. Tap to act on what the yellow ring marks.</li>' +
-        '<li>Stand by a sign for a moment and it opens by itself.</li></ul>', 'Step in');
+      showDialog('Garden #' + seedId, '<p class="saying">' + zenSaying(seedId) + '</p>', 'Step in');
     }, 40);
   }
 
