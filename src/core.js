@@ -1005,6 +1005,62 @@
     return gates;
   }
 
+  // The corridor tile that takes the most gate-work to reach (lever pulls plus gates unlocked),
+  // and among those the one with the longest walk from the start. The shears lie there.
+  function hardestCell(L) {
+    const W = L.W, N = W * L.H, stamp = new Int32Array(N), effort = new Int32Array(N).fill(-1), walk = new Int32Array(N).fill(-1);
+    let gen = 0;
+    const bitsIn = (m) => { let n = 0; for (; m; m &= m - 1) n++; return n; };
+    const near = (cell, g) => stamp[cell - W] === g || stamp[cell + 1] === g || stamp[cell + W] === g || stamp[cell - 1] === g;
+    const open = (n) => L.cells[n] === T.PATH || L.cells[n] === T.DOOR;
+    function expand(s) {
+      for (;;) {
+        const g = ++gen, stack = [L.start];
+        stamp[L.start] = g; s.min = L.start;
+        while (stack.length) {
+          const p = stack.pop();
+          if (p < s.min) s.min = p;
+          for (const n of [p - W, p + 1, p + W, p - 1]) {
+            if (stamp[n] === g || !open(n)) continue;
+            const gt = L.gateAt[n];
+            if (gt && !gateOpen(gt, s.opened, s.bits)) continue;
+            stamp[n] = g; stack.push(n);
+          }
+        }
+        let grew = false;
+        for (const k of L.keys) {
+          if (stamp[k.c] === g) s.held |= 1 << k.id;
+          if (((s.held >> k.id) & 1) && !((s.opened >> k.gate) & 1) && near(L.gates[k.gate].c, g)) { s.opened |= 1 << k.gate; grew = true; }
+        }
+        if (!grew) return g;
+      }
+    }
+    const seen = new Set(), queue = [];
+    const push = (bits, opened, held, depth) => {
+      const s = { bits, opened, held, depth, min: 0 };
+      expand(s);
+      const key = s.bits + '|' + s.opened + '|' + s.held + '|' + s.min;
+      if (seen.has(key)) return;
+      seen.add(key); queue.push(s);
+    };
+    push(0, 0, 0, 0);
+    for (let i = 0; i < queue.length && i < 4000; i++) {
+      const s = queue[i], g = expand(s), e = s.depth + bitsIn(s.opened);
+      for (let q = 0; q < N; q++) if (stamp[q] === g && (effort[q] < 0 || e < effort[q])) effort[q] = e;
+      for (const f of L.fixtures) if (f.type === 'lever' && f.kind === 'gate' && near(f.cell, g)) push(s.bits ^ (1 << f.lever), s.opened, s.held, s.depth + 1);
+    }
+    const line = [L.start];
+    walk[L.start] = 0;
+    for (let i = 0; i < line.length; i++) for (const n of [line[i] - W, line[i] + 1, line[i] + W, line[i] - 1]) if (open(n) && walk[n] < 0) { walk[n] = walk[line[i]] + 1; line.push(n); }
+    let best = -1, bestCost = -1;
+    for (let q = 0; q < N; q++) {
+      if (L.cells[q] !== T.PATH || effort[q] < 0 || L.gateAt[q] || L.keyAt[q] || L.toolAt[q] || q === L.sillyCell || q === L.start) continue;
+      const cost = effort[q] * 1000 + walk[q];
+      if (cost > bestCost) { bestCost = cost; best = q; }
+    }
+    return best;
+  }
+
   // Can every locked gate be opened by a gardener who carries only one key at a time?
   // Searches over: lever settings, gates unlocked, where each key lies, which one is in hand.
   function oneSlotSolve(L) {
@@ -1300,6 +1356,7 @@
       if (!ghosts.some((g) => g > 0)) continue;
       L.clues = clues;
       if (!placeMaze(R, L)) continue;
+      L.shearsCell = hardestCell(L);
       clues.forEach((c) => { c.text = clueText(L, c); });
       const mechs = Array.from(new Set(L.statues.map((s) => s.mech))).sort();
       const types = Array.from(new Set(clues.map((c) => c.t))).sort();

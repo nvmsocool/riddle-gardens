@@ -451,6 +451,7 @@
     L.keys.forEach((k) => list.push({ kind: 'key', ref: k.id, home: k.c }));
     L.tools.forEach((t) => list.push({ kind: 'tool', ref: t.id, home: t.c }));
     if (L.sillyCell >= 0) list.push({ kind: 'toy', ref: 0, home: L.sillyCell });
+    if (L.shearsCell >= 0) list.push({ kind: 'shears', ref: 0, home: L.shearsCell });
     return list;
   }
   const handKeyOf = (i) => (i >= 0 ? 'i' + i : '');
@@ -463,7 +464,7 @@
   const itemAt = (cell) => st.iloc.indexOf(cell);
   function itemName(i) {
     const it = items[i];
-    return it.kind === 'key' ? 'the ' + C.KEY_NAMES[it.ref] + ' key' : it.kind === 'tool' ? 'the ' + C.TOOL_NAMES[L.tools[it.ref].col] : 'the ' + TOYS[toyKind].name;
+    return it.kind === 'key' ? 'the ' + C.KEY_NAMES[it.ref] + ' key' : it.kind === 'tool' ? 'the ' + C.TOOL_NAMES[L.tools[it.ref].col] : it.kind === 'shears' ? 'the shears' : 'the ' + TOYS[toyKind].name;
   }
   function keyModel(id) {
     const g = new THREE.Group(), hex = KEY_HEX[id];
@@ -473,7 +474,30 @@
     g.add(box(0.16, 0.07, 0.07, hex, 0.08, -0.22, 0));
     return g;
   }
-  const itemModel = (it) => (it.kind === 'key' ? keyModel(it.ref) : it.kind === 'tool' ? toolModel(L.tools[it.ref].col) : toyModel(toyKind));
+  function shearsModel() {
+    const g = new THREE.Group();
+    for (const s of [-1, 1]) {
+      const blade = box(0.07, 0.5, 0.03, 0xcfd6d8, 0, 0.3, 0); blade.rotation.z = s * 0.22; blade.position.x = s * -0.05; g.add(blade);
+      const loop = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.03, 6, 12), mat(0xd9694a));
+      loop.position.set(s * 0.1, -0.05, 0); g.add(loop);
+    }
+    g.add(ball(0.035, 0x3d3a36, 0, 0.1, 0.02));
+    return g;
+  }
+  const itemModel = (it) => (it.kind === 'key' ? keyModel(it.ref) : it.kind === 'tool' ? toolModel(L.tools[it.ref].col) : it.kind === 'shears' ? shearsModel() : toyModel(toyKind));
+  // Shears take out one hedge that is not part of the outer wall and carries no sign or lever.
+  function canCut(cell) {
+    const x = cell % L.W, y = (cell / L.W) | 0;
+    return L.cells[cell] === T.HEDGE && x > 0 && y > 0 && x < L.W - 1 && y < L.H - 1 && !L.fixtureAt[cell] && !lowCell.has(cell);
+  }
+  // The world is drawn again without that hedge. Everything about its look is keyed to the tile, so nothing else shifts.
+  function applyCut(cell) {
+    st.cut = cell;
+    L.cut = cell; L.cells[cell] = T.PATH;
+    buildWorld();
+    syncMeshes();
+    for (let i = 0; i < 18; i++) spawn('chip', i % 2 ? th.hedge : th.hedgeLight, cellX(cell) + rnd(-0.3, 0.3), rnd(0.2, hedgeH), cellY(cell) + rnd(-0.3, 0.3), rnd(-1.6, 1.6), rnd(1.5, 3.5), rnd(-1.6, 1.6), rnd(0.07, 0.11), rnd(0.8, 1.4), 7);
+  }
   function buildItem(it) {
     const g = new THREE.Group();
     g.add(blob(0.22));
@@ -874,7 +898,7 @@
     for (let cy = 0; cy < L.H; cy++) for (let cx = 0; cx < L.W; cx++) {
       if (!inAt(cx, cy)) continue;
       const ex = { n: !inAt(cx, cy - 1), s: !inAt(cx, cy + 1), w: !inAt(cx - 1, cy), e: !inAt(cx + 1, cy) };
-      const tint = 1 - (jit ? R.r() * jit : 0);
+      const tint = 1 - (jit ? C.makeRng(C.mix(L.seed, cy * L.W + cx, 5)).r() * jit : 0);
       const ring = (ins) => {
         const out = [];
         for (const [sx, sz, a, b] of CORNER) {
@@ -1123,7 +1147,7 @@
     L.marvels.forEach((m, i) => plan.big.push({ kind: bigKinds[i], c: m.c }));
     const free = (c) => {
       const x = c % W, y = (c / W) | 0;
-      return x > 0 && y > 0 && x < W - 1 && y < H - 1 && L.cells[c] === T.HEDGE && !L.fixtureAt[c] && !lowCell.has(c) &&
+      return x > 0 && y > 0 && x < W - 1 && y < H - 1 && (L.cells[c] === T.HEDGE || c === L.cut) && !L.fixtureAt[c] && !lowCell.has(c) &&
         ![c - W, c + 1, c + W, c - 1].some((q) => L.gateAt[q]);
     };
     const want = R.shuffle(['stream', 'sundial', 'lantern', 'hive']).slice(0, Math.max(0, R.int(2, 3) - plan.big.length));
@@ -1147,7 +1171,7 @@
       const posts = [];
       for (let y = 2; y < H - 2; y += 2) for (let x = 2; x < W - 2; x += 2) {
         const c = y * W + x;
-        if (free(c) && [c - W, c + 1, c + W, c - 1].filter((q) => L.cells[q] === T.PATH).length >= 3) posts.push(c);
+        if (free(c) && [c - W, c + 1, c + W, c - 1].filter((q) => L.cells[q] === T.PATH && q !== L.cut).length >= 3) posts.push(c);
       }
       if (!posts.length || plan.small.some((s) => s.kind === kind)) continue;
       const c = R.pick(posts);
@@ -1237,11 +1261,11 @@
         }
       } else if (t === T.HEDGE) {
         if (L.fixtureAt[c]) continue;
-        const b = th.bush;
-        if (b.lump && R.r() < b.lump) inst('lump', () => new THREE.SphereGeometry(1, 10, 7), () => mat(th.hedgeLight, HEDGY), x + f(-0.14, 0.14), hedgeH - 0.04, y + f(-0.14, 0.14), b.lumpR, b.lumpR * 0.55, b.lumpR, f(0, 3));
-        if (b.bloom && R.r() < b.bloom) {
-          for (let i = R.int(1, 3); i > 0; i--) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), hedgeH + 0.02, y + f(-0.38, 0.38), 1, BUSH);
-          if (!hedgeAt(x, y + 1)) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), f(0.12, hedgeH - 0.1), y + 0.5, 1, BUSH);
+        const b = th.bush, HR = C.makeRng(C.mix(L.seed, c, 77)), hf = (lo, hi) => lo + HR.r() * (hi - lo);
+        if (b.lump && HR.r() < b.lump) inst('lump', () => new THREE.SphereGeometry(1, 10, 7), () => mat(th.hedgeLight, HEDGY), x + hf(-0.14, 0.14), hedgeH - 0.04, y + hf(-0.14, 0.14), b.lumpR, b.lumpR * 0.55, b.lumpR, hf(0, 3));
+        if (b.bloom && HR.r() < b.bloom) {
+          for (let i = HR.int(1, 3); i > 0; i--) sball(0.06, th.acc[b.bloomCol], x + hf(-0.38, 0.38), hedgeH + 0.02, y + hf(-0.38, 0.38), 1, BUSH);
+          if (!hedgeAt(x, y + 1)) sball(0.06, th.acc[b.bloomCol], x + hf(-0.38, 0.38), hf(0.12, hedgeH - 0.1), y + 0.5, 1, BUSH);
         }
       }
     }
@@ -1360,7 +1384,7 @@
     if (mi >= 0) {
       const it = items[mi], col = it.kind === 'tool' ? L.tools[it.ref].col : 0;
       bh = '<button type="button" class="on" style="background:' + (it.kind === 'key' ? KEY_CSS[it.ref] : it.kind === 'tool' ? TOOL_CSS[col] : '#fdf7e6') +
-        '" aria-label="Holding ' + itemName(mi) + '. Hold down to put it down.">' + (it.kind === 'key' ? '🔑' : it.kind === 'tool' ? (col ? '💧' : '⛏️') : TOYS[toyKind].icon) + '</button>';
+        '" aria-label="Holding ' + itemName(mi) + '. Hold down to put it down.">' + (it.kind === 'key' ? '🔑' : it.kind === 'tool' ? (col ? '💧' : '⛏️') : it.kind === 'shears' ? '✂️' : TOYS[toyKind].icon) + '</button>';
     }
     if ($('belt').innerHTML !== bh) $('belt').innerHTML = bh;
     // One bud per sign: a bare seed until the sign is found, a closed bud while its clue is false, a flower once true.
@@ -1424,7 +1448,7 @@
       return { t: res ? 'tool' : 'toolno', col, res, c: fc, label: col ? 'Water' : 'Hoe' };
     }
     const f = L.fixtureAt[fc];
-    if (!f) return null;
+    if (!f) return it && it.kind === 'shears' && canCut(fc) ? { t: 'cut', c: fc, label: 'Cut' } : null;
     const a = { t: f.type, f, c: fc, label: { sign: 'Read', plaque: 'Read', lever: 'Pull', bell: 'Ring', winch: 'Crank', spin: 'Turn', oracle: 'Ask' }[f.type] };
     if (f.type === 'winch' || f.type === 'spin') a.res = C.act(L, st.pos, st.lever, { t: f.type, room: f.room, i: f.i }, pc);
     else if (f.type === 'lever' && f.kind === 'pillar') a.res = C.act(L, st.pos, st.lever, { t: 'lever', room: f.room });
@@ -1507,6 +1531,7 @@
         if (net.role !== 'guest' && !roomUndo[a.f.room].length) { toast('Nothing to take back. The ' + L.rooms[a.f.room].name + ' Garden is as you found it.'); return; }
         toast('The bell takes back the last move here.');
       }
+      else if (a.t === 'cut') toast('Snip. The hedge is gone, and the shears are spent.');
       else if (a.t === 'take') toast(ctx.item >= 0 ? 'You swapped ' + itemName(ctx.item) + ' for ' + itemName(a.i) + '.' : 'You took ' + itemName(a.i) + '. Hold the slot on the right to put it down.');
       if (net.role === 'guest') { sendReq({ k: 'act', pc: ctx.pc, f: ctx.face }); return; }
       pushUndo(a);
@@ -1532,6 +1557,10 @@
       setHeld(-1); st.pos = a.res.pos; st.lever = a.res.lever; moves++;
       statueMesh[q].position.set(cellX(st.pos[q]), 0, cellY(st.pos[q]));
       refresh();
+    } else if (a.t === 'cut') {
+      if (ctx.item < 0 || items[ctx.item].kind !== 'shears' || !canCut(a.c)) return;
+      st.iloc = st.iloc.slice(); st.iloc[ctx.item] = -1; delete st.ihold[ctx.item];
+      applyCut(a.c);
     } else if (a.t === 'take') {
       if (st.iloc[a.i] !== a.c) return;
       const had = ctx.item;
@@ -1729,7 +1758,7 @@
     return 1 + h % 7;
   }
   const myColor = () => (net.role === 'guest' && net.me ? colorOf(net.me) : 0);
-  const CHANGES = { move: 1, pick: 1, put: 1, unlock: 1, lever: 1, winch: 1, spin: 1, bell: 1, tool: 1, take: 1 };
+  const CHANGES = { move: 1, pick: 1, put: 1, unlock: 1, lever: 1, winch: 1, spin: 1, bell: 1, tool: 1, take: 1, cut: 1 };
   const validSeed = (v) => Number.isInteger(v) && v >= 1 && v <= 9999999;
   const say = (patch) => { if (net.room) net.room.presence(patch).catch(() => {}); };
 
@@ -1762,7 +1791,7 @@
   function publish() {
     const g = {
       seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
-      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, cl: net.colors, ak: net.acks,
+      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, cu: st.cut, cl: net.colors, ak: net.acks,
     };
     const js = JSON.stringify(g);
     if (js === net.lastJson) return;
@@ -1888,7 +1917,8 @@
     }
     net.lastApplied = true;
     st.pos = pos; st.lever = L.lever0.map((_, r) => (g.lv && g.lv[r] ? 1 : 0));
-    st.iloc = il; st.ihold = ih; st.opened = g.o | 0; st.bits = g.b | 0; moves = g.m | 0;
+    st.iloc = il; st.ihold = ih; st.opened = g.o | 0;
+    if (Number.isInteger(g.cu) && g.cu >= 0 && g.cu < L.cells.length && st.cut < 0 && canCut(g.cu)) applyCut(g.cu); st.bits = g.b | 0; moves = g.m | 0;
     if (Array.isArray(g.r)) for (const id of g.r.slice(0, 60)) if (Number.isInteger(id) && L.fixtures[id] && L.fixtures[id].type === 'sign') readSigns.add(id);
     st.carry = {}; st.held = -1;
     if (Array.isArray(g.c)) for (const e of g.c.slice(0, 12)) {
@@ -2216,7 +2246,7 @@
       store.set('rg.cur', seedId);
       try { if (hashSeed() !== seedId) location.hash = 'garden-' + seedId; } catch (e) { /* hash may be unavailable */ }
       items = listItems();
-      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, iloc: items.map((it) => it.home), ihold: {} };
+      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, cut: -1, iloc: items.map((it) => it.home), ihold: {} };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
       net.lastApplied = false;
       roomUndo = L.rooms.map(() => []); moves = 0; readSigns = new Set(); won = false;

@@ -20,6 +20,7 @@ function ascii(L) {
       else if (L.gateAt[c]) s += L.gateAt[c].kind === 'key' ? 'K' : (L.gateAt[c].open0 ? 'g' : 'G');
       else if (L.keyAt[c]) s += 'k';
       else if (L.toolAt[c]) s += 'T';
+      else if (c === L.shearsCell) s += '%';
       else if (c === L.start) s += '*';
       else if (st >= 0) s += L.statues[st].mech[0].toUpperCase();
       else if (L.pillarAt[c]) s += 'o';
@@ -77,6 +78,7 @@ for (let n = 1; n <= count; n++) {
   }
   if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
   if (!bad && !C.oneSlotSolve(L)) bad = 'gates cannot be opened one key at a time';
+  if (!bad && !(L.shearsCell >= 0 && L.cells[L.shearsCell] === C.T.PATH)) bad = 'no place for the shears';
   if (!bad && L.gates.filter((g) => g.door).some((g) => C.gateOpen(g, 0, 0))) bad = 'plot not gated';
   // With every gate shut, the corridors must fall apart into exactly the zones the generator made.
   if (!bad) {
