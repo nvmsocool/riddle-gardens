@@ -39,6 +39,8 @@
     display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 62vw;
   }
   #progress:empty, #keys:empty { display: none; }
+  /* The buds sit on as few rows as fit, with the same count on each row (set from game.js). */
+  #progress { display: grid; grid-template-columns: repeat(var(--cols, 99), 16px); }
   #progress.done { box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35), 0 0 0 3px var(--sun); }
   .bud { width: 16px; height: 16px; display: block; box-sizing: border-box; transition: transform 0.25s; }
   .bud.u { border-radius: 50%; border: 2px dashed rgba(51, 64, 44, 0.35); transform: scale(0.6); }

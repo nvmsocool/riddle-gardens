@@ -1495,6 +1495,10 @@
     });
     const pe = $('progress');
     if (pe.innerHTML !== ph) pe.innerHTML = ph;
+    // Fewest rows that fit in 62% of the screen (16px buds, 6px gaps, 22px padding), then even them out.
+    const n = L.clues.length, vw = innerWidth || 1e4, fit = Math.max(1, Math.floor((vw * 0.62 - 16) / 22));
+    const cols = String(Math.ceil(n / Math.ceil(n / fit)));
+    if (pe.style.getPropertyValue('--cols') !== cols) pe.style.setProperty('--cols', cols);
     pe.classList.toggle('done', good === L.clues.length);
     pe.setAttribute('aria-label', found + ' of ' + L.clues.length + ' signs found, ' + good + ' true');
     if (!won && st.held < 0 && truths.every(Boolean)) {
@@ -2802,6 +2806,7 @@
     cam.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => { if (L && st) refresh(); });
 
   // ---------- frame loop ----------
   let last = 0;
