@@ -16,7 +16,7 @@
   const plotsPref = () => { const v = Number(store.get('rg.plots', 2)); return v >= 1 && v <= 4 ? v : 2; };
   const plotWord = (n) => n + (n === 1 ? ' plot' : ' plots');
   let blurOn = store.get('rg.blur', true);
-  let outlineOn = store.get('rg.outline', true), aoOn = store.get('rg.ao', true), partsOn = store.get('rg.parts', true), windOn = store.get('rg.wind', true);
+  let aoOn = store.get('rg.ao', true), partsOn = store.get('rg.parts', true), windOn = store.get('rg.wind', true);
 
   let L = null, st = null, roomUndo = [], moves = 0, truths = [], readSigns = new Set(), won = false;
   const pl = { x: 0, z: 0, face: 0, ang: Math.PI, walk: 0, kx: 0, kz: 0, slow: 0, dizzy: 0 };
@@ -73,66 +73,6 @@
   });
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
 
-  // Toon outlines: a second pass draws every surface's facing into normTarget (with its depth), and
-  // a dark line goes wherever depth jumps or the facing turns sharply. This runs before the tilt-shift,
-  // so the lines blur with everything else.
-  let normTarget = null, midTarget = null;
-  const outScene = new THREE.Scene();
-  const outlineMat = new THREE.ShaderMaterial({
-    uniforms: { tColor: { value: null }, tNormal: { value: null }, tDepth: { value: null }, px: { value: new THREE.Vector2() }, near: { value: 1 }, far: { value: 100 } },
-    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: [
-      'uniform sampler2D tColor, tNormal, tDepth; uniform vec2 px; uniform float near, far; varying vec2 vUv;',
-      // 1/depth changes evenly across a flat surface, so its second difference is zero there and large at a step.
-      'float inv(vec2 uv){ float z = texture2D(tDepth, uv).x * 2.0 - 1.0; return (far + near - z * (far - near)) / (2.0 * near * far); }',
-      'vec3 nrm(vec2 uv){ return texture2D(tNormal, uv).xyz * 2.0 - 1.0; }',
-      'void main(){',
-      '  vec3 c = texture2D(tColor, vUv).rgb;',
-      '  vec2 dx = vec2(px.x, 0.0), dy = vec2(0.0, px.y);',
-      '  float d = inv(vUv);',
-      '  float lap = abs(inv(vUv - dx) + inv(vUv + dx) - 2.0 * d) + abs(inv(vUv - dy) + inv(vUv + dy) - 2.0 * d);',
-      '  float de = smoothstep(0.02, 0.06, lap / d);',
-      '  vec3 n = nrm(vUv);',
-      '  float t = max(max(1.0 - dot(n, nrm(vUv - dx)), 1.0 - dot(n, nrm(vUv + dx))), max(1.0 - dot(n, nrm(vUv - dy)), 1.0 - dot(n, nrm(vUv + dy))));',
-      '  float ne = smoothstep(0.3, 0.6, t);',
-      '  float e = max(de, ne);',
-      '  gl_FragColor = vec4(mix(c, c * 0.3, e * 0.85), 1.0);',
-      '}'].join('\n'),
-    depthTest: false, depthWrite: false,
-  });
-  outScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), outlineMat));
-  const normCache = {};
-  // Instanced and plain meshes get separate materials, so each keeps a program built for its kind.
-  function normalFor(m, inst) {
-    const sway = (m.userData && m.userData.sway) || 0, key = sway + '|' + m.side + (inst ? 'i' : '');
-    if (normCache[key]) return normCache[key];
-    const n = new THREE.MeshNormalMaterial({ side: m.side });
-    if (sway) {
-      n.onBeforeCompile = (sh) => {
-        sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir; sh.uniforms.rgView = { value: cam.matrixWorldInverse };
-        sh.vertexShader = 'uniform float uTime; uniform vec2 uWind; uniform mat4 rgView;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, 'rgView'));
-      };
-      n.customProgramCacheKey = () => 'rgn' + sway.toFixed(4) + (inst ? 'i' : '');
-    }
-    return (normCache[key] = n);
-  }
-  // Sprites and see-through things (labels, particles, painted shade) get no outline.
-  const hiddenForNormals = [], swappedForNormals = [];
-  function normalPass() {
-    scene.traverse((o) => {
-      if (!o.visible) return;
-      const m = o.material;
-      if (o.isSprite || (m && !Array.isArray(m) && (m.transparent || m.depthTest === false))) { o.visible = false; hiddenForNormals.push(o); return; }
-      if (o.isMesh && m && !Array.isArray(m)) { swappedForNormals.push(o, m); o.material = normalFor(m, !!o.isInstancedMesh); }
-    });
-    const bg = scene.background;
-    scene.background = null;
-    renderer.setRenderTarget(normTarget); renderer.render(scene, cam);
-    scene.background = bg;
-    for (const o of hiddenForNormals) o.visible = true;
-    for (let i = 0; i < swappedForNormals.length; i += 2) swappedForNormals[i].material = swappedForNormals[i + 1];
-    hiddenForNormals.length = 0; swappedForNormals.length = 0;
-  }
   const focusPoint = new THREE.Vector3(), labelAt = new THREE.Vector3();
 
   let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], bedMesh = [], playerMesh = null, ring = null;
@@ -170,11 +110,9 @@
       };
       m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '');
     }
-    m.userData.sway = sway;
     return (matCache[key] = m);
   }
-  // view names the view-matrix uniform: three r128 does not hand viewMatrix to MeshNormalMaterial.
-  function swayChunk(sway, view) {
+  function swayChunk(sway) {
     return [
       'vec4 rgW = vec4( transformed, 1.0 );',
       '#ifdef USE_INSTANCING',
@@ -186,7 +124,7 @@
       'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
       'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + rgW.x * 1.7 + rgW.z * 1.3 ) * 0.35 + 0.6;',
       'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * max( rgW.y, 0.0 );',
-      'vec4 mvPosition = ' + (view || 'viewMatrix') + ' * rgW;',
+      'vec4 mvPosition = viewMatrix * rgW;',
       'gl_Position = projectionMatrix * mvPosition;'].join('\n');
   }
   function emojiTex(ch) {
@@ -2702,7 +2640,6 @@
   });
   // Look and effects: each switch is kept on this device.
   const TOGGLES = {
-    outline: { label: 'Outlines', get: () => outlineOn, set: (v) => { outlineOn = v; } },
     blur: { label: 'Tilt-shift blur', get: () => blurOn, set: (v) => { blurOn = v; } },
     ao: { label: 'Ambient occlusion', get: () => aoOn, set: (v) => { aoOn = v; applyAO(); } },
     parts: { label: 'Drifting seeds and leaves', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; } },
@@ -2788,15 +2725,6 @@
     if (target) target.dispose();
     target = renderer.capabilities.isWebGL2 ? new THREE.WebGLMultisampleRenderTarget(buf.x, buf.y, { stencilBuffer: true }) : new THREE.WebGLRenderTarget(buf.x, buf.y, { stencilBuffer: true });
     postMat.uniforms.px.value.set(1 / buf.x, 1 / buf.y);
-    if (normTarget) { normTarget.depthTexture.dispose(); normTarget.dispose(); }
-    if (midTarget) midTarget.dispose();
-    normTarget = new THREE.WebGLRenderTarget(buf.x, buf.y);
-    normTarget.depthTexture = new THREE.DepthTexture(buf.x, buf.y);
-    normTarget.depthTexture.type = THREE.UnsignedIntType;
-    midTarget = new THREE.WebGLRenderTarget(buf.x, buf.y);
-    // Lines about one CSS pixel wide, whatever the screen density.
-    const line = Math.max(1, (buf.y / h) * 0.75);
-    outlineMat.uniforms.px.value.set(line / buf.x, line / buf.y);
     postMat.uniforms.maxR.value = 4.5 * (buf.y / h) * Math.max(1, Math.min(w, h) / 420);
     cam.aspect = w / h;
     const vHalf = Math.tan((cam.fov / 2) * Math.PI / 180), hHalf = vHalf * cam.aspect;
@@ -2918,25 +2846,12 @@
     const tilt = 56 * Math.PI / 180, lookZ = camZ + camAhead;
     cam.position.set(camX, Math.sin(tilt) * camDist, lookZ + Math.cos(tilt) * camDist);
     cam.lookAt(camX, 0, lookZ);
-    // Order: the scene, then outlines, then the tilt-shift blur over the result.
-    const lines = outlineOn && normTarget, blur = blurOn && target;
-    if (!lines && !blur) { renderer.render(scene, cam); return; }
+    if (!blurOn || !target) { renderer.render(scene, cam); return; }
     renderer.setRenderTarget(target); renderer.render(scene, cam);
-    let colour = target.texture;
-    if (lines) {
-      normalPass();
-      const u = outlineMat.uniforms;
-      u.tColor.value = target.texture; u.tNormal.value = normTarget.texture; u.tDepth.value = normTarget.depthTexture;
-      u.near.value = cam.near; u.far.value = cam.far;
-      renderer.setRenderTarget(blur ? midTarget : null); renderer.render(outScene, postCam);
-      colour = midTarget.texture;
-    }
-    if (blur) {
-      focusPoint.set(pl.x, 0, pl.z).project(cam);
-      postMat.uniforms.focus.value = focusPoint.y * 0.5 + 0.5;
-      postMat.uniforms.tDiffuse.value = colour;
-      renderer.setRenderTarget(null); renderer.render(postScene, postCam);
-    }
+    focusPoint.set(pl.x, 0, pl.z).project(cam);
+    postMat.uniforms.focus.value = focusPoint.y * 0.5 + 0.5;
+    postMat.uniforms.tDiffuse.value = target.texture;
+    renderer.setRenderTarget(null); renderer.render(postScene, postCam);
   }
 
   // Hold the screen upright where the browser allows it (an installed app, or full screen).
