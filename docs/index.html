@@ -71,7 +71,10 @@
     width: 50px; height: 50px; border-radius: 50%; background: var(--paper); font-size: 1.35rem; line-height: 1;
     box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35); border: 4px solid var(--paper); opacity: 0.8;
   }
-  #belt button.on { border-color: var(--sun); opacity: 1; transform: scale(1.12); }
+  #belt button { width: 62px; height: 62px; font-size: 1.6rem; touch-action: none; -webkit-touch-callout: none; }
+  #belt button.on { border-color: var(--paper); opacity: 1; transition: box-shadow 0.5s linear, transform 0.5s linear; }
+  #belt button.on.press { box-shadow: 0 0 0 7px var(--sun), 0 3px 0 rgba(47, 93, 58, 0.35); transform: scale(0.9); }
+  #belt button.empty { background: rgba(253, 247, 230, 0.18); border: 3px dashed rgba(253, 247, 230, 0.8); box-shadow: none; opacity: 0.8; }
   .tools button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(47, 93, 58, 0.35); }
 
   #stick {
@@ -164,7 +167,6 @@
 <div id="hud">
   <div class="tag">
     <button id="progress" type="button" aria-label="Progress"></button>
-    <div id="keys"></div>
   </div>
   <div class="tools">
     <button id="book" type="button" aria-label="Open notebook" title="Notebook">📒</button>
@@ -1213,6 +1215,62 @@
     return gates;
   }
 
+  // Can every locked gate be opened by a gardener who carries only one key at a time?
+  // Searches over: lever settings, gates unlocked, where each key lies, which one is in hand.
+  function oneSlotSolve(L) {
+    const W = L.W, stamp = new Int32Array(W * L.H);
+    let gen = 0, all = 0;
+    for (const g of L.gates) if (g.kind === 'key') all |= 1 << g.id;
+    if (!all) return true;
+    const levers = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate');
+    const flood = (from, opened, bits) => {
+      const g = ++gen, stack = [from];
+      let min = from;
+      stamp[from] = g;
+      while (stack.length) {
+        const p = stack.pop();
+        if (p < min) min = p;
+        for (const n of [p - W, p + 1, p + W, p - 1]) {
+          if (stamp[n] === g) continue;
+          const t = L.cells[n];
+          if (t !== T.PATH && t !== T.DOOR) continue;
+          const gt = L.gateAt[n];
+          if (gt && !gateOpen(gt, opened, bits)) continue;
+          stamp[n] = g; stack.push(n);
+        }
+      }
+      return min;
+    };
+    const beside = (cell, g) => [cell - W, cell + 1, cell + W, cell - 1].find((q) => stamp[q] === g);
+    const seen = new Set(), queue = [];
+    const push = (pc, bits, opened, loc) => {
+      const min = flood(pc, opened, bits), key = bits + '|' + opened + '|' + min + '|' + loc.join();
+      if (seen.has(key)) return;
+      seen.add(key); queue.push({ pc: min, bits, opened, loc });
+    };
+    push(L.start, 0, 0, L.keys.map((k) => k.c));
+    for (let i = 0; i < queue.length && i < 20000; i++) {
+      const s = queue[i];
+      if (s.opened === all) return true;
+      flood(s.pc, s.opened, s.bits);
+      const g = gen, held = s.loc.indexOf(-2), next = [];
+      for (const f of levers) { const at = beside(f.cell, g); if (at !== undefined) next.push([at, s.bits ^ (1 << f.lever), s.opened, s.loc]); }
+      s.loc.forEach((cell, k) => {
+        if (cell < 0 || stamp[cell] !== g) return;
+        const loc = s.loc.slice();
+        if (held >= 0) loc[held] = cell;       // the one in hand is left where the new one lay
+        loc[k] = -2;
+        next.push([cell, s.bits, s.opened, loc]);
+      });
+      if (held >= 0) {
+        const gate = L.gates[L.keys[held].gate], at = beside(gate.c, g);
+        if (at !== undefined) { const loc = s.loc.slice(); loc[held] = -1; next.push([at, s.bits, s.opened | (1 << gate.id), loc]); }
+      }
+      for (const n of next) push(n[0], n[1], n[2], n[3]);
+    }
+    return false;
+  }
+
   function placeMaze(R, L) {
     const W = L.W, H = L.H, N = W * H;
     const isNode = (c) => (c % W) % 2 === 1 && ((c / W) | 0) % 2 === 1;
@@ -1310,7 +1368,7 @@
       const toy = keySpots[nKeys + L.tools.length];
       L.sillyCell = toy === undefined ? -1 : toy;
       const nav = navSolve(L);
-      if (!nav.ok || nav.pulls < 1) continue;
+      if (!nav.ok || nav.pulls < 1 || !oneSlotSolve(L)) continue;
       L.nav = nav;
       return true;
     }
@@ -1487,7 +1545,7 @@
   const Core = {
     T, MECH, GADGET, FLOWERS, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
     makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
-    evalClue, clueText, statueLabel, solveRoom, navSolve, generate, tryBuild, mix,
+    evalClue, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
@@ -1516,12 +1574,14 @@
     room: null, me: null, role: 'solo', host: null, peers: [], others: new Map(),
     seq: 0, lastSeq: -1, lastJson: '', lastPos: '', lastPub: 0, lastSweep: 0, lastApplied: false,
     reqId: 0, pending: 0, pendingAt: 0, handled: {}, acks: {}, declined: {}, gone: {}, loading: false, hostGone: 0,
-    autoJoin: '', opening: false, joinFailed: '', colors: {}, fxN: 0,
+    autoJoin: '', opening: false, joinFailed: '', colors: {}, fxN: 0, seen: {},
   };
   const WALL_H = 0.5, PR = 0.27;
   // Set per garden by its theme (see "theme" below).
   let spinMesh = new Map();
-  let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), toyKind = 0, toyMesh = null;
+  let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), toyKind = 0;
+  // Things a gardener can hold, one at a time: every key, every tool, and the garden's toy.
+  let items = [], itemMesh = [];
   const KEY_HEX = [0xd94f4f, 0x4f7fd9, 0x48a868], KEY_CSS = ['#d94f4f', '#4f7fd9', '#48a868'];
   const LEVER_HEX = [0x2bb3a3, 0xd15fa8];
   const PILLAR_HEX = 0x7a5ea8;
@@ -1563,7 +1623,7 @@
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
   const focusPoint = new THREE.Vector3(), labelAt = new THREE.Vector3();
 
-  let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], keyMesh = [], toolMesh = [], bedMesh = [], playerMesh = null, ring = null;
+  let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], bedMesh = [], playerMesh = null, ring = null;
   const anims = [];
 
   const matCache = {}, texCache = {};
@@ -1925,23 +1985,89 @@
     u.icon.material.map = emojiTex(ch); u.icon.material.needsUpdate = true;
     u.iconT = secs;
   }
-  // What a gardener holds: '' nothing, 't0'..'t3' a garden tool, 'toy' this garden's silly toy.
+  // What a gardener holds: '' nothing, or 'i' and the item's number.
   function setHand(g, key) {
     const u = g.userData;
     if (u.handKey === key) return;
     if (u.hand) u.inner.remove(u.hand);
     u.hand = null; u.handKey = key;
     if (!key) return;
-    const m = key === 'toy' ? toyModel(toyKind) : toolModel(Number(key.slice(1)));
+    const m = itemModel(items[Number(key.slice(1))]);
     m.scale.set(0.7, 0.7, 0.7); m.rotation.y = -Math.PI / 2;
     const h = new THREE.Group();
     h.position.set(0.3, 0.36, 0.12); h.add(m);
     u.inner.add(h); u.hand = h;
   }
-  function holdTool() { setHand(playerMesh, st.tool === -2 ? 'toy' : st.tool >= 0 ? 't' + L.tools[st.tool].col : ''); }
-  function selectTool(id) {
-    st.tool = st.tool === id ? -1 : id;
-    holdTool(); refresh();
+  function holdTool() { setHand(playerMesh, handKeyOf(myItem())); }
+
+  // ---------- items ----------
+  function listItems() {
+    const list = [];
+    L.keys.forEach((k) => list.push({ kind: 'key', ref: k.id, home: k.c }));
+    L.tools.forEach((t) => list.push({ kind: 'tool', ref: t.id, home: t.c }));
+    if (L.sillyCell >= 0) list.push({ kind: 'toy', ref: 0, home: L.sillyCell });
+    return list;
+  }
+  const handKeyOf = (i) => (i >= 0 ? 'i' + i : '');
+  const myKey = () => (net.role === 'guest' ? net.me : 'host');
+  function heldItem(who) {
+    for (let i = 0; i < items.length; i++) if (st.iloc[i] === -2 && st.ihold[i] === who) return i;
+    return -1;
+  }
+  const myItem = () => heldItem(myKey());
+  const itemAt = (cell) => st.iloc.indexOf(cell);
+  function itemName(i) {
+    const it = items[i];
+    return it.kind === 'key' ? 'the ' + C.KEY_NAMES[it.ref] + ' key' : it.kind === 'tool' ? 'the ' + C.TOOL_NAMES[L.tools[it.ref].col] : 'the ' + TOYS[toyKind].name;
+  }
+  function keyModel(id) {
+    const g = new THREE.Group(), hex = KEY_HEX[id];
+    const ringM = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.05, 8, 16), mat(hex));
+    ringM.position.y = 0.2; g.add(ringM);
+    g.add(box(0.07, 0.34, 0.07, hex, 0, -0.1, 0));
+    g.add(box(0.16, 0.07, 0.07, hex, 0.08, -0.22, 0));
+    return g;
+  }
+  const itemModel = (it) => (it.kind === 'key' ? keyModel(it.ref) : it.kind === 'tool' ? toolModel(L.tools[it.ref].col) : toyModel(toyKind));
+  function buildItem(it) {
+    const g = new THREE.Group();
+    g.add(blob(0.22));
+    const inner = itemModel(it);
+    g.add(inner); g.userData.inner = inner; g.userData.base = it.kind === 'key' ? 0.55 : it.kind === 'tool' ? 0.5 : 0.45;
+    return g;
+  }
+  // Things lie only on plain path tiles: never in a plot (a statue could end up on top) nor in a gateway.
+  const canLie = (cell) => L.cells[cell] === T.PATH && !L.gateAt[cell];
+  function freeSpot(from) {
+    const ok = (q) => canLie(q) && itemAt(q) < 0;
+    if (!(from >= 0 && from < L.cells.length)) from = L.start;
+    const seen = new Set([from]), queue = [from];
+    for (let i = 0; i < queue.length && i < 900; i++) {
+      const p = queue[i];
+      if (ok(p)) return p;
+      for (const q of [p - L.W, p + 1, p + L.W, p - 1]) {
+        const t = L.cells[q];
+        if (seen.has(q) || (t !== T.PATH && t !== T.DOOR && t !== T.FLOOR)) continue;
+        seen.add(q); queue.push(q);
+      }
+    }
+    return L.start;
+  }
+  function putDown(i, near) {
+    st.iloc = st.iloc.slice();
+    delete st.ihold[i];
+    st.iloc[i] = -1;
+    st.iloc[i] = freeSpot(near);
+  }
+  // A long press on the slot puts the held thing down where the gardener stands.
+  function dropItem() {
+    if (!L || won || net.pending || !$('veil').hidden) return;
+    const ctx = myCtx();
+    if (ctx.item < 0) return;
+    const under = itemAt(ctx.pc);
+    if (under < 0 && !canLie(ctx.pc)) { toast('Not here. Things can only be put down on a path.'); return; }
+    if (net.role === 'guest') { sendReq({ k: 'drop', pc: ctx.pc }); return; }
+    exec(under >= 0 ? { t: 'take', i: under, c: ctx.pc } : { t: 'drop', c: ctx.pc }, ctx, true);
   }
 
   // ---------- silly toys ----------
@@ -1976,15 +2102,6 @@
       for (let i = 0; i < 7; i++) g.add(ball(0.08, c[0], Math.cos(i * 0.9) * 0.15, 0.42 + Math.sin(i * 0.9) * 0.15, 0, 1));
       g.add(ball(0.1, 0x6b4a22, 0, 0.42, 0.03));
     }
-    return g;
-  }
-  function buildToy() {
-    const g = new THREE.Group();
-    g.position.set(cellX(L.sillyCell), 0, cellY(L.sillyCell));
-    g.add(blob(0.26));
-    const inner = toyModel(toyKind);
-    inner.position.y = 0.45;
-    g.add(inner); g.userData.inner = inner;
     return g;
   }
 
@@ -2579,8 +2696,8 @@
     world = new THREE.Group();
     scene.add(world);
     batches = new Map();
-    statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; keyMesh = []; toolMesh = []; bedMesh = []; anims.length = 0;
-    tickers = []; lowCell = new Set(); toyMesh = null; spinMesh = new Map();
+    statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; itemMesh = []; bedMesh = []; anims.length = 0;
+    tickers = []; lowCell = new Set(); spinMesh = new Map();
     const R = C.makeRng(L.seed ^ 0x51ed), f = (a, b) => a + R.r() * (b - a);
     const plan = planMarvels(C.makeRng(C.mix(L.seed, 0x3a7e1, 2)));
     const W = L.W, H = L.H, shadows = [];
@@ -2712,9 +2829,7 @@
       if (f2.type === 'lever') leverMesh.push({ g, f: f2 });
     });
     L.gates.forEach((gt) => { const g = buildGate(gt); gateMesh.push(g); world.add(g); });
-    L.keys.forEach((k) => { const g = buildKey(k); keyMesh.push(g); world.add(g); });
-    L.tools.forEach((t) => { const g = buildTool(t); toolMesh.push(g); world.add(g); });
-    if (L.sillyCell >= 0) { toyMesh = buildToy(); world.add(toyMesh); }
+    items.forEach((it) => { const g = buildItem(it); itemMesh.push(g); world.add(g); });
     playerMesh = gardener(myColor());
     world.add(playerMesh);
     holdTool();
@@ -2725,7 +2840,8 @@
   }
 
   // ---------- state ----------
-  // st.keys / st.opened / st.bits are bit masks: keys found, key gates unlocked, gate levers pulled.
+  // st.opened / st.bits are bit masks: key gates unlocked, gate levers pulled.
+  // st.iloc[i] says where item i is: a tile, -2 in someone's hand (st.ihold[i] says whose), -1 used up.
   // Each garden remembers its own moves, so its bell can take them back one ring at a time.
   function undoRoom(a) {
     if (a.t === 'move' || a.t === 'pick') return L.statues[a.s].room;
@@ -2755,24 +2871,21 @@
       const sp = fixtureMesh[i].userData.icon;
       sp.material.map = emojiTex(icon); sp.material.needsUpdate = true;
     });
-    L.keys.forEach((k, i) => { keyMesh[i].visible = !((st.keys >> k.id) & 1); });
-    L.tools.forEach((t, i) => { toolMesh[i].visible = !((st.tools >> t.id) & 1); });
+    items.forEach((it, i) => {
+      const cell = st.iloc[i], m = itemMesh[i];
+      m.visible = cell >= 0;
+      if (cell >= 0) m.position.set(cellX(cell), 0, cellY(cell));
+    });
     for (const bm of bedMesh) for (let col = 1; col <= 3; col++) bm.patches[col].visible = st.pos[bm.b.slot] === col;
-    if (toyMesh) toyMesh.visible = !st.silly;
-    if ((st.tool >= 0 && !((st.tools >> st.tool) & 1)) || (st.tool === -2 && !st.silly)) { st.tool = -1; holdTool(); }
-    let bh = '';
-    if (st.silly) {
-      bh += '<button type="button" data-tool="-2"' + (st.tool === -2 ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') +
-        ' aria-label="' + TOYS[toyKind].name + '" title="' + TOYS[toyKind].name + '">' + TOYS[toyKind].icon + '</button>';
-    }
-    for (const t of L.tools) if ((st.tools >> t.id) & 1) {
-      bh += '<button type="button" data-tool="' + t.id + '"' + (st.tool === t.id ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') +
-        ' style="background:' + TOOL_CSS[t.col] + '" aria-label="' + C.TOOL_NAMES[t.col] + '" title="' + C.TOOL_NAMES[t.col] + '">' + (t.col ? '💧' : '⛏️') + '</button>';
+    holdTool();
+    const mi = myItem();
+    let bh = '<button type="button" class="empty" disabled aria-label="Empty hand"></button>';
+    if (mi >= 0) {
+      const it = items[mi], col = it.kind === 'tool' ? L.tools[it.ref].col : 0;
+      bh = '<button type="button" class="on" style="background:' + (it.kind === 'key' ? KEY_CSS[it.ref] : it.kind === 'tool' ? TOOL_CSS[col] : '#fdf7e6') +
+        '" aria-label="Holding ' + itemName(mi) + '. Hold down to put it down.">' + (it.kind === 'key' ? '🔑' : it.kind === 'tool' ? (col ? '💧' : '⛏️') : TOYS[toyKind].icon) + '</button>';
     }
     if ($('belt').innerHTML !== bh) $('belt').innerHTML = bh;
-    let kh = '';
-    for (const k of L.keys) if (((st.keys >> k.id) & 1) && !((st.opened >> k.gate) & 1)) kh += '<i class="key" style="background:' + KEY_CSS[k.id] + '" title="' + C.KEY_NAMES[k.id] + ' key"></i>';
-    if ($('keys').innerHTML !== kh) $('keys').innerHTML = kh;
     // One bud per sign: a bare seed until the sign is found, a closed bud while its clue is false, a flower once true.
     let ph = '', found = 0, good = 0;
     L.clues.forEach((_, i) => {
@@ -2796,12 +2909,20 @@
 
   // A gardener about to act: where they stand and face, what they carry and hold.
   // key is 'host' for the player who owns the game state, or a guest's room label.
-  function myCtx() { return { key: net.role === 'guest' ? net.me : 'host', pc: playerCell(), face: pl.face, held: st.held, tool: st.tool }; }
+  function myCtx() { return { key: myKey(), pc: playerCell(), face: pl.face, held: st.held, item: myItem() }; }
 
-  // What would Interact do right now, for this gardener?
+  // A tap acts on the thing in front. With nothing there to do, it takes what lies underfoot.
+  const PASSIVE = { locked: 1, barred: 1, bed: 1 };
   function probe(ctx) {
     ctx = ctx || myCtx();
-    const pc = ctx.pc, fc = pc + C.dirStep(L, ctx.face);
+    const a = probeFront(ctx), under = ctx.held < 0 ? itemAt(ctx.pc) : -1;
+    if (under >= 0 && (!a || PASSIVE[a.t])) return { t: 'take', i: under, c: ctx.pc, label: ctx.item >= 0 ? 'Swap' : 'Take' };
+    return a;
+  }
+
+  // What would Interact do right now, for this gardener?
+  function probeFront(ctx) {
+    const pc = ctx.pc, fc = pc + C.dirStep(L, ctx.face), it = ctx.item >= 0 ? items[ctx.item] : null;
     if (fc < 0 || fc >= L.cells.length) return null;
     if (ctx.held >= 0) {
       const res = C.act(L, st.pos, st.lever, { t: 'put', s: ctx.held, c: fc }, pc);
@@ -2816,12 +2937,12 @@
     }
     if (gateShut(fc)) {
       const g = L.gateAt[fc];
-      if (g.kind === 'key') return ((st.keys >> g.key) & 1) ? { t: 'unlock', g, c: fc, label: 'Unlock' } : { t: 'locked', g, c: fc, label: 'Locked' };
+      if (g.kind === 'key') return it && it.kind === 'key' && it.ref === g.key ? { t: 'unlock', g, c: fc, label: 'Unlock' } : { t: 'locked', g, c: fc, label: 'Locked' };
       return { t: 'barred', g, c: fc, label: 'Barred' };
     }
     if (L.bedAt[fc] >= 0) {
-      if (ctx.tool < 0) return { t: 'bed', c: fc, label: 'Flowerbed' };
-      const col = L.tools[ctx.tool].col;
+      if (!it || it.kind !== 'tool') return { t: 'bed', c: fc, label: 'Flowerbed' };
+      const col = L.tools[it.ref].col;
       const res = C.act(L, st.pos, st.lever, { t: 'tool', c: fc, col }, pc);
       return { t: res ? 'tool' : 'toolno', col, res, c: fc, label: col ? 'Water' : 'Hoe' };
     }
@@ -2872,7 +2993,7 @@
     if (!$('notes').hidden) { $('notes').hidden = true; return; }
     if (won || anims.length || net.pending) return;
     const ctx = myCtx(), a = probe(ctx);
-    if (!a) { if (st.held >= 0) toast('No room to set it down there.'); else if (st.tool === -2) useToy(); return; }
+    if (!a) { if (st.held >= 0) toast('No room to set it down there.'); else if (ctx.item >= 0 && items[ctx.item].kind === 'toy') useToy(); return; }
     // Things that only concern this gardener: reading, asking, and moves that cannot happen.
     if (a.t === 'stuck') {
       const mesh = statueMesh[a.s], bx = mesh.position.x;
@@ -2892,7 +3013,7 @@
     } else if (a.t === 'toolno') {
       toast(a.col ? 'Flowers already grow here. Only a bare bed takes new seed.' : 'This bed is already bare.');
     } else if (a.t === 'bed') {
-      toast(st.tools ? 'A flowerbed. Tap a tool on the right to hold it.' : 'A flowerbed. Garden tools must lie somewhere among the hedges.');
+      toast('A flowerbed. It wants a watering can or a hoe in your hand.');
     } else if ((a.t === 'winch' || a.t === 'spin') && !a.res) {
       toast(a.t === 'winch' ? 'The winch strains, but nothing on its rope can move.' : 'The table will not turn: it is empty, or a pillar is in the way.');
     } else if (a.t === 'lever' && a.f.kind === 'pillar' && !a.res) {
@@ -2909,7 +3030,8 @@
         if (net.role !== 'guest' && !roomUndo[a.f.room].length) { toast('Nothing to take back. The ' + L.rooms[a.f.room].name + ' Garden is as you found it.'); return; }
         toast('The bell takes back the last move here.');
       }
-      if (net.role === 'guest') { sendReq({ k: 'act', pc: ctx.pc, f: ctx.face, tl: ctx.tool }); return; }
+      else if (a.t === 'take') toast(ctx.item >= 0 ? 'You swapped ' + itemName(ctx.item) + ' for ' + itemName(a.i) + '.' : 'You took ' + itemName(a.i) + '. Hold the slot on the right to put it down.');
+      if (net.role === 'guest') { sendReq({ k: 'act', pc: ctx.pc, f: ctx.face }); return; }
       pushUndo(a);
       exec(a, ctx, true);
     }
@@ -2933,7 +3055,20 @@
       setHeld(-1); st.pos = a.res.pos; st.lever = a.res.lever; moves++;
       statueMesh[q].position.set(cellX(st.pos[q]), 0, cellY(st.pos[q]));
       refresh();
+    } else if (a.t === 'take') {
+      if (st.iloc[a.i] !== a.c) return;
+      const had = ctx.item;
+      st.iloc = st.iloc.slice();
+      st.iloc[a.i] = -2; st.ihold[a.i] = ctx.key;
+      if (had >= 0) { st.iloc[had] = a.c; delete st.ihold[had]; }     // the old one is left where the new one lay
+      refresh();
+    } else if (a.t === 'drop') {
+      if (ctx.item < 0 || !canLie(a.c) || itemAt(a.c) >= 0) return;
+      st.iloc = st.iloc.slice();
+      st.iloc[ctx.item] = a.c; delete st.ihold[ctx.item];
+      refresh();
     } else if (a.t === 'unlock') {
+      if (ctx.item >= 0) { st.iloc = st.iloc.slice(); st.iloc[ctx.item] = -1; delete st.ihold[ctx.item]; }   // the key stays in the lock
       st.opened |= 1 << a.g.id;
       refresh();
     } else if (a.t === 'lever' && a.f.kind === 'gate') {
@@ -3117,7 +3252,7 @@
     return 1 + h % 7;
   }
   const myColor = () => (net.role === 'guest' && net.me ? colorOf(net.me) : 0);
-  const CHANGES = { move: 1, pick: 1, put: 1, unlock: 1, lever: 1, winch: 1, spin: 1, bell: 1, tool: 1 };
+  const CHANGES = { move: 1, pick: 1, put: 1, unlock: 1, lever: 1, winch: 1, spin: 1, bell: 1, tool: 1, take: 1 };
   const validSeed = (v) => Number.isInteger(v) && v >= 1 && v <= 9999999;
   const say = (patch) => { if (net.room) net.room.presence(patch).catch(() => {}); };
 
@@ -3149,8 +3284,8 @@
   // --- host side ---
   function publish() {
     const g = {
-      seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, k: st.keys, t: st.tools,
-      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, si: st.silly, cl: net.colors, ak: net.acks,
+      seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
+      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, cl: net.colors, ak: net.acks,
     };
     const js = JSON.stringify(g);
     if (js === net.lastJson) return;
@@ -3189,10 +3324,7 @@
       }
       if (Number.isFinite(pr.x) && Number.isFinite(pr.z)) {
         const c = Math.round(pr.z) * L.W + Math.round(pr.x);
-        const key = L.keyAt[c], tool = L.toolAt[c];
-        if (key && !((st.keys >> key.id) & 1)) { st.keys |= 1 << key.id; toast('Another gardener found the ' + C.KEY_NAMES[key.id] + ' key.'); changed = true; }
-        if (tool && !((st.tools >> tool.id) & 1)) { st.tools |= 1 << tool.id; toast('Another gardener found the ' + C.TOOL_NAMES[tool.col] + '.'); changed = true; }
-        if (c === L.sillyCell && !st.silly) { st.silly = 1; toast('Another gardener found a ' + TOYS[toyKind].name + '. Now everyone has one.'); changed = true; }
+        net.seen[p.peer] = c;
       }
       const rq = pr.rq;
       if (rq && Number.isInteger(rq.id) && net.handled[p.peer] !== rq.id) {
@@ -3204,13 +3336,19 @@
     if (changed) { unstick(); refresh(); }
   }
   function handleReq(peer, rq) {
-    if (rq.k !== 'act' || !Number.isInteger(rq.pc) || rq.pc < 0 || rq.pc >= L.cells.length || ![0, 1, 2, 3].includes(rq.f)) return;
+    if (!Number.isInteger(rq.pc) || rq.pc < 0 || rq.pc >= L.cells.length) return;
     const t = L.cells[rq.pc];
     if (t !== T.FLOOR && t !== T.PATH && t !== T.DOOR) return;
     let held = -1;
     for (const k of Object.keys(st.carry)) if (st.carry[k] === peer) held = Number(k);
-    const tool = Number.isInteger(rq.tl) && L.tools[rq.tl] && ((st.tools >> rq.tl) & 1) ? rq.tl : -1;
-    const ctx = { key: peer, pc: rq.pc, face: rq.f, held, tool }, a = probe(ctx);
+    const ctx = { key: peer, pc: rq.pc, face: rq.f, held, item: heldItem(peer) };
+    if (rq.k === 'drop') {
+      const under = itemAt(rq.pc);
+      if (ctx.item >= 0) exec(under >= 0 ? { t: 'take', i: under, c: rq.pc } : { t: 'drop', c: rq.pc }, ctx, false);
+      return;
+    }
+    if (rq.k !== 'act' || ![0, 1, 2, 3].includes(rq.f)) return;
+    const a = probe(ctx);
     if (!a || !CHANGES[a.t]) return;
     if ((a.t === 'winch' || a.t === 'spin' || (a.t === 'lever' && a.f.kind === 'pillar')) && !a.res) return;
     pushUndo(a);
@@ -3260,16 +3398,12 @@
     for (let i = 0; i < g.pos.length && i < 40; i++) { const v = g.pos[i]; if (Number.isInteger(v) && v >= -1 && v < L.cells.length) pos[i] = v; }
     for (let q = 0; q < n; q++) if (pos[q] === undefined) return;
     for (const room of L.rooms) for (const b of room.beds) if (!(pos[b.slot] >= 0 && pos[b.slot] <= 3)) return;
-    const keys = g.k | 0, tools = g.t | 0;
-    for (const k of L.keys) if (((keys >> k.id) & 1) && !((st.keys >> k.id) & 1) && net.lastApplied) toast('The ' + C.KEY_NAMES[k.id] + ' key has been found.');
-    for (const t of L.tools) if (((tools >> t.id) & 1) && !((st.tools >> t.id) & 1)) {
-      if (net.lastApplied) toast('The ' + C.TOOL_NAMES[t.col] + ' has been found.');
-      if (st.tool === -1) st.tool = t.id;
+    const il = items.map((it) => it.home), ih = {};
+    if (Array.isArray(g.il)) for (let i = 0; i < items.length; i++) { const v = g.il[i]; if (Number.isInteger(v) && v >= -2 && v < L.cells.length) il[i] = v; }
+    if (Array.isArray(g.ih)) for (const e of g.ih.slice(0, 16)) {
+      if (Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 0 && e[0] < items.length && typeof e[1] === 'string' && il[e[0]] === -2) ih[e[0]] = e[1];
     }
-    if (g.si && !st.silly) {
-      st.silly = 1;
-      if (net.lastApplied) toast('A ' + TOYS[toyKind].name + ' has been found. Tap it on the right to hold it.');
-    }
+    for (let i = 0; i < il.length; i++) if (il[i] === -2 && !ih[i]) il[i] = items[i].home;
     if (g.cl && typeof g.cl === 'object') {
       const m = {};
       for (const k of Object.keys(g.cl).slice(0, 12)) { const v = g.cl[k]; if (Number.isInteger(v) && v >= 1 && v < PLAYER_HEX.length) m[k] = v; }
@@ -3277,7 +3411,7 @@
     }
     net.lastApplied = true;
     st.pos = pos; st.lever = L.lever0.map((_, r) => (g.lv && g.lv[r] ? 1 : 0));
-    st.keys = keys; st.tools = tools; st.opened = g.o | 0; st.bits = g.b | 0; moves = g.m | 0;
+    st.iloc = il; st.ihold = ih; st.opened = g.o | 0; st.bits = g.b | 0; moves = g.m | 0;
     if (Array.isArray(g.r)) for (const id of g.r.slice(0, 60)) if (Number.isInteger(id) && L.fixtures[id] && L.fixtures[id].type === 'sign') readSigns.add(id);
     st.carry = {}; st.held = -1;
     if (Array.isArray(g.c)) for (const e of g.c.slice(0, 12)) {
@@ -3285,17 +3419,27 @@
       st.carry[e[0]] = e[1];
       if (e[1] === net.me) st.held = e[0];
     }
-    tween(old); holdTool(); unstick(); refresh();
+    tween(old); unstick(); refresh();
   }
   function leaveGame(msg) {
-    const was = net.role;
+    const was = net.role, meWas = net.me, hostWas = net.host;
     net.role = 'solo'; net.host = null; net.pending = 0; net.hostGone = 0; net.lastApplied = false; net.lastJson = '';
     say({ h: null, g: null, j: null, rq: null, rd: null });
     if (WEB && net.room) {
       net.room.close(); net.room = null; net.me = null; net.peers = []; net.autoJoin = '';
       try { if (joinId) history.replaceState(null, '', location.pathname + location.hash); } catch (e) { /* history may be unavailable */ }
     }
-    if (L && st) { st.carry = {}; dropOrphans(); }
+    if (L && st) {
+      st.carry = {}; dropOrphans();
+      // Whoever is no longer here lets go of what they held. A guest who leaves lets go too; a host keeps theirs.
+      for (const k of Object.keys(st.ihold)) {
+        const i = Number(k), who = st.ihold[k], mine = who === (was === 'guest' ? meWas : 'host');
+        if (mine && was !== 'guest') continue;
+        const o = net.others.get(who === 'host' ? hostWas : who);
+        putDown(i, mine ? playerCell() : o ? Math.round(o.z) * L.W + Math.round(o.x) : L.start);
+      }
+      refresh();
+    }
     if (msg && was !== 'solo') toast(msg);
     updateMp();
   }
@@ -3357,7 +3501,7 @@
     }
     if (now - net.lastPub > 120) {
       net.lastPub = now;
-      const p = { x: Math.round(pl.x * 100) / 100, z: Math.round(pl.z * 100) / 100, a: Math.round(pl.ang * 100) / 100, s: st.tool === -2 ? 1 : 0 };
+      const p = { x: Math.round(pl.x * 100) / 100, z: Math.round(pl.z * 100) / 100, a: Math.round(pl.ang * 100) / 100 };
       if (net.role === 'guest') p.rd = Array.from(readSigns);
       const js = JSON.stringify(p);
       if (js !== net.lastPos) { net.lastPos = js; say(p); }
@@ -3377,7 +3521,7 @@
         o.x = tx; o.z = tz;
       }
       paint(o.g, colorOf(p.peer));
-      setHand(o.g, pr.s === 1 && st.silly ? 'toy' : '');
+      setHand(o.g, handKeyOf(heldItem(net.role === 'guest' && p.peer === net.host ? 'host' : p.peer)));
       const moving = Math.abs(tx - o.x) + Math.abs(tz - o.z) > 0.03, k = Math.min(1, dt * 10);
       o.x += (tx - o.x) * k; o.z += (tz - o.z) * k;
       let d = (Number.isFinite(pr.a) ? pr.a : 0) - o.a;
@@ -3390,7 +3534,7 @@
       const e = pr.fx;
       if (e && Number.isInteger(e.n) && o.fxN !== e.n) {
         o.fxN = e.n;
-        if (st.silly) playFx({ g: o.g, x: o.x, z: o.z, a: o.a }, typeof e.v === 'string' ? e.v : '');
+        playFx({ g: o.g, x: o.x, z: o.z, a: o.a }, typeof e.v === 'string' ? e.v : '');
       }
     }
     net.others.forEach((o, key) => { if (!live.has(key)) { if (o.g && o.g.parent) o.g.parent.remove(o.g); net.others.delete(key); } });
@@ -3405,14 +3549,20 @@
     if (net.role === 'host' && now - net.lastSweep > 1000) {
       net.lastSweep = now;
       const here = new Set(gamePeers().map((p) => p.peer));
-      let lost = false;
-      for (const k of Object.keys(st.carry)) {
-        const peer = st.carry[k];
-        if (here.has(peer)) { delete net.gone[peer]; continue; }
-        if (!net.gone[peer]) net.gone[peer] = now;
-        else if (now - net.gone[peer] > 6000) { delete st.carry[k]; delete net.gone[peer]; lost = true; }
-      }
+      // A guest who has been gone a few seconds lets go of the statue and the item they held.
+      const holders = new Set(Object.keys(st.carry).map((k) => st.carry[k]).concat(Object.keys(st.ihold).map((k) => st.ihold[k])));
+      holders.delete('host');
+      let lost = false, dropped = false;
+      holders.forEach((peer) => {
+        if (here.has(peer)) { delete net.gone[peer]; return; }
+        if (!net.gone[peer]) { net.gone[peer] = now; return; }
+        if (now - net.gone[peer] < 4000) return;
+        delete net.gone[peer];
+        for (const k of Object.keys(st.carry)) if (st.carry[k] === peer) { delete st.carry[k]; lost = true; }
+        for (const k of Object.keys(st.ihold)) if (st.ihold[k] === peer) { putDown(Number(k), net.seen[peer]); dropped = true; }
+      });
       if (lost) dropOrphans((q) => st.carry[q] !== undefined);
+      if (dropped) refresh();
     }
   }
   if (!WEB) {
@@ -3588,7 +3738,8 @@
       L = made;
       store.set('rg.cur', seedId);
       try { if (hashSeed() !== seedId) location.hash = 'garden-' + seedId; } catch (e) { /* hash may be unavailable */ }
-      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, keys: 0, tools: 0, tool: -1, opened: 0, bits: 0, silly: 0 };
+      items = listItems();
+      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, iloc: items.map((it) => it.home), ihold: {} };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
       net.lastApplied = false;
       roomUndo = L.rooms.map(() => []); moves = 0; readSigns = new Set(); won = false;
@@ -3642,10 +3793,26 @@
   };
   view.addEventListener('pointerup', endStick);
   view.addEventListener('pointercancel', endStick);
-  $('belt').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-tool]');
-    if (b && L && !won) selectTool(Number(b.dataset.tool));
+  // The slot: hold it down for half a second to put the item down. A quick tap only says so.
+  let slotTimer = 0, slotAt = 0;
+  const slotUp = () => {
+    if (!slotTimer) return;
+    clearTimeout(slotTimer); slotTimer = 0;
+    const b = $('belt').firstChild;
+    if (b) b.classList.remove('press');
+    if (performance.now() - slotAt < 350) toast('Hold it down to put ' + (myItem() >= 0 ? itemName(myItem()) : 'it') + ' down.');
+  };
+  $('belt').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('button.on');
+    if (!b || !L || won) return;
+    e.preventDefault();
+    slotAt = performance.now();
+    b.classList.add('press');
+    clearTimeout(slotTimer);
+    slotTimer = setTimeout(() => { slotTimer = 0; b.classList.remove('press'); dropItem(); }, 500);
   });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('belt').addEventListener(ev, slotUp);
+  $('belt').addEventListener('contextmenu', (e) => e.preventDefault());
   $('book').addEventListener('click', () => { if ($('notes').hidden) showNotes(); else $('notes').hidden = true; });
   $('notesClose').addEventListener('click', () => { $('notes').hidden = true; });
   $('notesBack').addEventListener('click', () => showNotes('menu'));
@@ -3788,26 +3955,6 @@
       pl.x += dx / d * (0.44 - d) * 0.5; pl.z += dz / d * (0.44 - d) * 0.5;
     });
     resolve(); resolve();
-    const here = playerCell();
-    const key = net.role === 'guest' ? null : L.keyAt[here];
-    if (key && !((st.keys >> key.id) & 1)) {
-      st.keys |= 1 << key.id;
-      toast('You found the ' + C.KEY_NAMES[key.id] + ' key.');
-      refresh();
-    }
-    const tool = net.role === 'guest' ? null : L.toolAt[here];
-    if (tool && !((st.tools >> tool.id) & 1)) {
-      st.tools |= 1 << tool.id;
-      if (st.tool === -1) { st.tool = tool.id; holdTool(); }
-      toast('You found the ' + C.TOOL_NAMES[tool.col] + '.');
-      refresh();
-    }
-    if (net.role !== 'guest' && here === L.sillyCell && !st.silly) {
-      st.silly = 1;
-      if (st.tool === -1) { st.tool = -2; holdTool(); }
-      toast('You found a ' + TOYS[toyKind].name + '! Tap it on the right to hold it.');
-      refresh();
-    }
     if (!frozen && !won) watchSigns(dt, !!(vx || vy));
     paint(playerMesh, myColor());
     playerMesh.position.set(pl.x, 0, pl.z);
@@ -3818,7 +3965,6 @@
     wind.time.value = now / 1000;
     stepDrift(dt, now);
     for (const t of tickers) t(now);
-    if (toyMesh) { toyMesh.userData.inner.rotation.y = now / 500; toyMesh.userData.inner.position.y = 0.45 + Math.sin(now / 380) * 0.07; }
 
     for (let i = anims.length - 1; i >= 0; i--) {
       const a = anims[i];
@@ -3842,18 +3988,14 @@
       inner.position.y += (goal - inner.position.y) * ease;
       inner.visible = inner.position.y > -1.2;
     });
-    for (const tm of toolMesh) {
-      tm.userData.inner.rotation.y = now / 700;
-      tm.userData.inner.position.y = 0.5 + Math.sin(now / 430) * 0.06;
-    }
-    for (const km of keyMesh) {
-      km.userData.inner.rotation.y = now / 600;
-      km.userData.inner.position.y = 0.55 + Math.sin(now / 400) * 0.06;
-    }
+    itemMesh.forEach((m, i) => {
+      m.userData.inner.rotation.y = now / 650 + i;
+      m.userData.inner.position.y = m.userData.base + Math.sin(now / 420 + i) * 0.06;
+    });
 
     const a = frozen || won ? null : probe();
     const btn = $('act');
-    const toy = !a && !frozen && !won && st.tool === -2 && st.held < 0;
+    const mine = myItem(), toy = !a && !frozen && !won && mine >= 0 && items[mine].kind === 'toy' && st.held < 0;
     const label = net.pending ? '…' : a ? a.label : toy ? TOYS[toyKind].verb : '';
     if (btn.textContent !== label) btn.textContent = label;
     btn.hidden = !label || frozen;
@@ -3888,7 +4030,16 @@
   if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, selectTool, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam };
+  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam,
+    get items() { return items; },
+    // For tests: put an item straight into this gardener's hand.
+    give(kind, ref) {
+      const i = items.findIndex((it) => it.kind === kind && (ref === undefined || it.ref === ref)), had = myItem();
+      if (i < 0 || i === had) return;
+      if (had >= 0) putDown(had, items[had].home);
+      st.iloc = st.iloc.slice(); st.iloc[i] = -2; st.ihold[i] = myKey();
+      refresh();
+    } };
 })();
 
 </script>

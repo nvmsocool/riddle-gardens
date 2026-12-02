@@ -76,6 +76,7 @@ for (let n = 1; n <= count; n++) {
     else if (L.tools.length !== L.toolCols.length) bad = 'tool not placed';
   }
   if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
+  if (!bad && !C.oneSlotSolve(L)) bad = 'gates cannot be opened one key at a time';
   if (!bad && L.gates.filter((g) => g.door).some((g) => C.gateOpen(g, 0, 0))) bad = 'plot not gated';
   // With every gate shut, the corridors must fall apart into exactly the zones the generator made.
   if (!bad) {

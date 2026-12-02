@@ -7,7 +7,6 @@ window.replayGarden = async function (seed) {
   await wait(2500);
   document.getElementById('dialog').hidden = true;
   const L = rg.level, W = L.W, log = [];
-  rg.state.tools = (1 << L.tools.length) - 1;   // the replay checks the plots, not the walk to fetch tools
   const faceOf = (from, to) => ({ [-W]: 0, 1: 1, [W]: 2, [-1]: 3 })[to - from];
   const at = (cell, toward) => { rg.pl.x = cell % W; rg.pl.z = (cell / W) | 0; rg.pl.face = faceOf(cell, toward); };
   const press = async (label) => {
@@ -28,8 +27,7 @@ window.replayGarden = async function (seed) {
         at(side, p); await press('pick');
         at(m.n, m.c); await press('put');
       } else if (m.t === 'tool') {
-        const id = L.tools.find((t) => t.col === m.col).id;
-        if (rg.state.tool !== id) rg.selectTool(id);
+        rg.give('tool', L.tools.find((t) => t.col === m.col).id);   // the replay checks the plots, not the walk to fetch tools
         at(m.n, m.c); await press('tool');
       } else if (m.t === 'winch' || m.t === 'spin') {
         const f = L.fixtures.find((x) => x.type === m.t && x.room === m.room);

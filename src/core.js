@@ -1005,6 +1005,62 @@
     return gates;
   }
 
+  // Can every locked gate be opened by a gardener who carries only one key at a time?
+  // Searches over: lever settings, gates unlocked, where each key lies, which one is in hand.
+  function oneSlotSolve(L) {
+    const W = L.W, stamp = new Int32Array(W * L.H);
+    let gen = 0, all = 0;
+    for (const g of L.gates) if (g.kind === 'key') all |= 1 << g.id;
+    if (!all) return true;
+    const levers = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate');
+    const flood = (from, opened, bits) => {
+      const g = ++gen, stack = [from];
+      let min = from;
+      stamp[from] = g;
+      while (stack.length) {
+        const p = stack.pop();
+        if (p < min) min = p;
+        for (const n of [p - W, p + 1, p + W, p - 1]) {
+          if (stamp[n] === g) continue;
+          const t = L.cells[n];
+          if (t !== T.PATH && t !== T.DOOR) continue;
+          const gt = L.gateAt[n];
+          if (gt && !gateOpen(gt, opened, bits)) continue;
+          stamp[n] = g; stack.push(n);
+        }
+      }
+      return min;
+    };
+    const beside = (cell, g) => [cell - W, cell + 1, cell + W, cell - 1].find((q) => stamp[q] === g);
+    const seen = new Set(), queue = [];
+    const push = (pc, bits, opened, loc) => {
+      const min = flood(pc, opened, bits), key = bits + '|' + opened + '|' + min + '|' + loc.join();
+      if (seen.has(key)) return;
+      seen.add(key); queue.push({ pc: min, bits, opened, loc });
+    };
+    push(L.start, 0, 0, L.keys.map((k) => k.c));
+    for (let i = 0; i < queue.length && i < 20000; i++) {
+      const s = queue[i];
+      if (s.opened === all) return true;
+      flood(s.pc, s.opened, s.bits);
+      const g = gen, held = s.loc.indexOf(-2), next = [];
+      for (const f of levers) { const at = beside(f.cell, g); if (at !== undefined) next.push([at, s.bits ^ (1 << f.lever), s.opened, s.loc]); }
+      s.loc.forEach((cell, k) => {
+        if (cell < 0 || stamp[cell] !== g) return;
+        const loc = s.loc.slice();
+        if (held >= 0) loc[held] = cell;       // the one in hand is left where the new one lay
+        loc[k] = -2;
+        next.push([cell, s.bits, s.opened, loc]);
+      });
+      if (held >= 0) {
+        const gate = L.gates[L.keys[held].gate], at = beside(gate.c, g);
+        if (at !== undefined) { const loc = s.loc.slice(); loc[held] = -1; next.push([at, s.bits, s.opened | (1 << gate.id), loc]); }
+      }
+      for (const n of next) push(n[0], n[1], n[2], n[3]);
+    }
+    return false;
+  }
+
   function placeMaze(R, L) {
     const W = L.W, H = L.H, N = W * H;
     const isNode = (c) => (c % W) % 2 === 1 && ((c / W) | 0) % 2 === 1;
@@ -1102,7 +1158,7 @@
       const toy = keySpots[nKeys + L.tools.length];
       L.sillyCell = toy === undefined ? -1 : toy;
       const nav = navSolve(L);
-      if (!nav.ok || nav.pulls < 1) continue;
+      if (!nav.ok || nav.pulls < 1 || !oneSlotSolve(L)) continue;
       L.nav = nav;
       return true;
     }
@@ -1279,7 +1335,7 @@
   const Core = {
     T, MECH, GADGET, FLOWERS, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
     makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
-    evalClue, clueText, statueLabel, solveRoom, navSolve, generate, tryBuild, mix,
+    evalClue, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
