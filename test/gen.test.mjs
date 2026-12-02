@@ -6,7 +6,7 @@ const C = require('../src/core.js');
 
 const count = Number(process.argv[2] || 40);
 let worst = 0, total = 0, fails = 0, withTools = 0;
-const tally = {}, tally2 = {}, gad = {}, ct = {};
+const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
 
 function ascii(L) {
   const rows = [];
@@ -32,6 +32,7 @@ function ascii(L) {
       else if (t === C.T.FLOOR) s += L.flower[c] ? String(L.flower[c]) : '.';
       else if (t === C.T.DOOR) s += '_';
       else if (t === C.T.PATH) s += ' ';
+      else if (t === C.T.MARVEL) s += 'M';
       else s += '#';
     }
     rows.push(s);
@@ -76,6 +77,22 @@ for (let n = 1; n <= count; n++) {
   }
   if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
   if (!bad && L.gates.filter((g) => g.door).some((g) => C.gateOpen(g, 0, 0))) bad = 'plot not gated';
+  // With every gate shut, the corridors must fall apart into exactly the zones the generator made.
+  if (!bad) {
+    const seen = new Uint8Array(L.cells.length);
+    let parts = 0;
+    for (let c0 = 0; c0 < L.cells.length; c0++) {
+      if (L.cells[c0] !== C.T.PATH || L.gateAt[c0] || seen[c0]) continue;
+      parts++;
+      const stack = [c0]; seen[c0] = 1;
+      while (stack.length) {
+        const c = stack.pop();
+        for (const q of [c - L.W, c + 1, c + L.W, c - 1]) if (L.cells[q] === C.T.PATH && !L.gateAt[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    if (parts !== L.stats.zones) bad = 'gates leak: ' + parts + ' corridor parts for ' + L.stats.zones + ' zones';
+    marvelTally[L.marvels.length] = (marvelTally[L.marvels.length] || 0) + 1;
+  }
   if (bad) { fails++; console.log('level', n, 'BAD:', bad); }
 
   if (n <= 4 || n === count) {
@@ -90,5 +107,6 @@ console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
 console.log('solution moves', JSON.stringify(tally2));
 console.log('gadgets', JSON.stringify(gad), 'gardens with tools', withTools);
 console.log('clue types', JSON.stringify(ct));
+console.log('marvel sites per garden', JSON.stringify(marvelTally));
 console.log(`avg ${(total / count).toFixed(0)} ms, worst ${worst.toFixed(0)} ms`);
 process.exit(fails ? 1 : 0);

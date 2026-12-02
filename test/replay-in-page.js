@@ -11,6 +11,8 @@ window.replayGarden = async function (seed) {
   const faceOf = (from, to) => ({ [-W]: 0, 1: 1, [W]: 2, [-1]: 3 })[to - from];
   const at = (cell, toward) => { rg.pl.x = cell % W; rg.pl.z = (cell / W) | 0; rg.pl.face = faceOf(cell, toward); };
   const press = async (label) => {
+    await wait(60);
+    document.getElementById('dialog').hidden = true;   // a sign the gardener stood beside may have opened by itself
     const p = rg.probe();
     if (!p) { log.push('no action for ' + label); return false; }
     rg.interact();

@@ -13,19 +13,21 @@
   let blurOn = store.get('rg.blur', true);
 
   let L = null, st = null, undoStack = [], moves = 0, truths = [], readSigns = new Set(), won = false;
-  const pl = { x: 0, z: 0, face: 0, ang: Math.PI, walk: 0 };
+  const pl = { x: 0, z: 0, face: 0, ang: Math.PI, walk: 0, kx: 0, kz: 0, slow: 0, dizzy: 0 };
   // Shared play. role: 'solo', 'host' (this device owns the garden) or 'guest'. See "playing together" below.
   const net = {
     room: null, me: null, role: 'solo', host: null, peers: [], others: new Map(),
     seq: 0, lastSeq: -1, lastJson: '', lastPos: '', lastPub: 0, lastSweep: 0, lastApplied: false,
     reqId: 0, pending: 0, pendingAt: 0, handled: {}, acks: {}, declined: {}, gone: {}, loading: false, hostGone: 0,
-    autoJoin: '', opening: false, joinFailed: '',
+    autoJoin: '', opening: false, joinFailed: '', colors: {}, fxN: 0,
   };
-  const WALL_H = 0.5, HEDGE_H = 0.44, PR = 0.27;
+  const WALL_H = 0.5, PR = 0.27;
+  // Set per garden by its theme (see "theme" below).
+  let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), toyKind = 0, toyMesh = null;
   const KEY_HEX = [0xd94f4f, 0x4f7fd9, 0x48a868], KEY_CSS = ['#d94f4f', '#4f7fd9', '#48a868'];
   const LEVER_HEX = [0x2bb3a3, 0xd15fa8];
   const PILLAR_HEX = 0x7a5ea8;
-  const topOf = (c) => (L.cells[c] === T.HEDGE ? HEDGE_H : L.cells[c] === T.WALL ? WALL_H : 0);
+  const topOf = (c) => (L.cells[c] === T.HEDGE ? hedgeH : L.cells[c] === T.WALL ? WALL_H : 0);
 
   // ---------- three.js scene ----------
   const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
@@ -33,7 +35,8 @@
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x86b871);
   const cam = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
-  scene.add(new THREE.HemisphereLight(0xfff6e2, 0x6f9460, 0.7));
+  const hemi = new THREE.HemisphereLight(0xfff6e2, 0x6f9460, 0.7);
+  scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffffff, 0.38);
   sun.position.set(-4, 8, 5);
   scene.add(sun);
@@ -66,9 +69,15 @@
   const anims = [];
 
   const matCache = {}, texCache = {};
+  // Toon shading: light falls in a few flat steps. opts.tex names one of the theme's textures.
+  const gradMap = new THREE.DataTexture(new Uint8Array([128, 178, 226, 255]), 4, 1, THREE.LuminanceFormat);
+  gradMap.minFilter = gradMap.magFilter = THREE.NearestFilter; gradMap.needsUpdate = true;
   function mat(color, opts) {
     const key = color + JSON.stringify(opts || {});
-    return matCache[key] || (matCache[key] = new THREE.MeshLambertMaterial(Object.assign({ color }, opts || {})));
+    if (matCache[key]) return matCache[key];
+    const o = Object.assign({ color, gradientMap: gradMap }, opts || {});
+    if (o.tex) { o.map = themeTex[o.tex]; delete o.tex; }
+    return (matCache[key] = new THREE.MeshToonMaterial(o));
   }
   function emojiTex(ch) {
     if (texCache[ch]) return texCache[ch];
@@ -116,28 +125,29 @@
   }
   const cellX = (c) => c % L.W, cellY = (c) => (c / L.W) | 0;
   const FLOWER_HEX = [0, 0xe2574c, 0x4f7fd9, 0xf2c230];
-  const ROOM_TINT = [[0xa3d184, 0x99c979], [0xb1d68f, 0xa7cd84], [0x9ccf8f, 0x92c684]];
 
   // Static scenery is drawn as instanced batches: one draw call per shape and colour.
   let batches = null;
-  function sbox(w, h, d, color, x, y, z) {
-    const k = 'b' + [w, h, d, color].join();
-    let b = batches.get(k);
-    if (!b) { b = { geo: () => new THREE.BoxGeometry(w, h, d), color, items: [] }; batches.set(k, b); }
-    b.items.push(x, y, z);
+  function inst(key, geo, material, x, y, z, sx, sy, sz, ry) {
+    let b = batches.get(key);
+    if (!b) { b = { geo, material, items: [] }; batches.set(key, b); }
+    b.items.push(x, y, z, sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz, ry || 0);
   }
-  function sball(r, color, x, y, z) {
-    const k = 's' + r + ',' + color;
-    let b = batches.get(k);
-    if (!b) { b = { geo: () => new THREE.SphereGeometry(r, 8, 6), color, items: [] }; batches.set(k, b); }
-    b.items.push(x, y, z);
+  function sbox(w, h, d, color, x, y, z, tex) {
+    inst('b' + [w, h, d, color, tex].join(), () => new THREE.BoxGeometry(w, h, d), () => mat(color, tex ? { tex } : undefined), x, y, z);
+  }
+  function sball(r, color, x, y, z, sy) {
+    inst('s' + r + ',' + color, () => new THREE.SphereGeometry(r, 8, 6), () => mat(color), x, y, z, 1, sy || 1, 1);
   }
   function flushBatches() {
     const dummy = new THREE.Object3D();
     batches.forEach((b) => {
-      const n = b.items.length / 3, mesh = new THREE.InstancedMesh(b.geo(), mat(b.color), n);
+      const n = b.items.length / 7, mesh = new THREE.InstancedMesh(b.geo(), b.material(), n);
       for (let i = 0; i < n; i++) {
-        dummy.position.set(b.items[i * 3], b.items[i * 3 + 1], b.items[i * 3 + 2]);
+        const k = i * 7;
+        dummy.position.set(b.items[k], b.items[k + 1], b.items[k + 2]);
+        dummy.scale.set(b.items[k + 3], b.items[k + 4], b.items[k + 5]);
+        dummy.rotation.y = b.items[k + 6];
         dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
       }
       mesh.instanceMatrix.needsUpdate = true;
@@ -302,59 +312,693 @@
     }
     bedMesh.push({ b, patches });
   }
-  function holdTool() {
-    const inner = playerMesh.userData.inner, old = playerMesh.userData.tool;
-    if (old) inner.remove(old);
-    playerMesh.userData.tool = null;
-    if (st.tool < 0) return;
-    const m = toolModel(L.tools[st.tool].col);
-    m.scale.set(0.7, 0.7, 0.7); m.position.set(0.3, 0.36, 0.12); m.rotation.y = -Math.PI / 2;
-    inner.add(m); playerMesh.userData.tool = m;
+  // ---------- gardeners ----------
+  const PLAYER_HEX = [0xd9694a, 0x4f7fd9, 0x8a5fc9, 0x2bb3a3, 0xd15fa8, 0xe2a04a, 0x5a8f3c, 0x59607a];
+  function gardener(idx) {
+    const g = new THREE.Group();
+    g.add(blob(0.3));
+    const inner = new THREE.Group();
+    inner.rotation.order = 'YXZ';
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.26, 0.46, 14), mat(PLAYER_HEX[idx]));
+    body.position.y = 0.33; inner.add(body);
+    const head = new THREE.Group();
+    head.position.y = 0.58;
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), mat(0xf6d7b0));
+    skull.position.y = 0.14; head.add(skull);
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.33, 0.22, 16), mat(0xe9cf7a));
+    hat.position.y = 0.36; head.add(hat);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), mat(0xe8a98a));
+    nose.position.set(0, 0.12, 0.2); head.add(nose);
+    inner.add(head);
+    const feet = [-1, 1].map((s) => {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), mat(0x5a4632));
+      m.scale.set(1, 0.6, 1.4); m.position.set(s * 0.11, 0.05, 0.02);
+      inner.add(m);
+      return m;
+    });
+    g.add(inner);
+    g.userData = {
+      inner, body, head, feet, col: idx, seed: Math.random() * 10, amp: 0, hand: null, handKey: '', icon: null, iconT: 0, bubble: null,
+      fx: { squash: 0, hop: 0, wig: 0, float: 0, wet: 0, swing: 0 },
+    };
+    return g;
   }
+  function paint(g, idx) {
+    const u = g.userData;
+    if (u.col === idx) return;
+    u.col = idx; u.body.material = mat(PLAYER_HEX[idx]);
+  }
+  // Toddler gait: a waddle, a bob and a wandering lean, all a little out of step with each other.
+  // Also plays whatever a silly toy has just done to this gardener.
+  function pose(g, ang, walk, moving, dt, now) {
+    const u = g.userData, fx = u.fx, inner = u.inner, w = walk, s = u.seed;
+    u.amp += ((moving ? 1 : 0) - u.amp) * Math.min(1, dt * 8);
+    const a = u.amp;
+    let y = a * Math.abs(Math.sin(w)) * 0.1;
+    let rz = a * (0.2 * Math.sin(w) + 0.11 * Math.sin(w * 0.43 + s));
+    let rx = a * (0.1 * Math.sin(w * 2 + 1) + 0.09 * Math.sin(w * 0.31 + s * 2));
+    const side = a * 0.06 * Math.sin(w * 0.5 + s);
+    let sx = 1, sy = 1;
+    for (const k in fx) if (fx[k] > 0) fx[k] = Math.max(0, fx[k] - dt);
+    if (fx.squash > 0) { const e = fx.squash / 0.9, b = e * (0.75 + 0.25 * Math.cos(e * 18)); sy = 1 - 0.55 * b; sx = 1 + 0.35 * b; }
+    if (fx.hop > 0) y += Math.sin((1 - fx.hop / 0.5) * Math.PI) * 0.6;
+    if (fx.wig > 0) { rz += Math.sin(now / 28) * 0.4; rx += Math.sin(now / 37) * 0.2; }
+    if (fx.float > 0) y += 0.75 * Math.min(1, fx.float / 0.3, (1.8 - fx.float) / 0.3) + Math.sin(now / 200) * 0.05;
+    if (fx.wet > 0) rz += Math.sin(now / 22) * 0.08;
+    inner.position.set(Math.cos(ang) * side, y, -Math.sin(ang) * side);
+    inner.rotation.set(rx, ang, rz);
+    inner.scale.set(sx, sy, sx);
+    u.head.rotation.z = a * 0.18 * Math.sin(w * 0.9 + s * 3);
+    u.head.rotation.x = a * 0.12 * Math.sin(w * 1.3 + s);
+    u.feet[0].position.z = 0.02 + a * 0.12 * Math.sin(w);
+    u.feet[1].position.z = 0.02 - a * 0.12 * Math.sin(w);
+    u.feet[0].position.y = 0.05 + a * Math.max(0, Math.cos(w)) * 0.06;
+    u.feet[1].position.y = 0.05 + a * Math.max(0, -Math.cos(w)) * 0.06;
+    if (u.bubble) u.bubble.visible = fx.float > 0;
+    if (u.hand) u.hand.rotation.x = fx.swing > 0 ? Math.sin((1 - fx.swing / 0.3) * Math.PI) * 1.5 : 0;
+    if (u.icon) {
+      u.iconT -= dt;
+      u.icon.visible = u.iconT > 0;
+      u.icon.position.y = 1.45 + y + Math.sin(now / 120) * 0.04;
+    }
+  }
+  function showIcon(g, ch, secs) {
+    const u = g.userData;
+    if (!u.icon) { u.icon = sprite(ch, 0.5); u.icon.renderOrder = 4; g.add(u.icon); }
+    u.icon.material.map = emojiTex(ch); u.icon.material.needsUpdate = true;
+    u.iconT = secs;
+  }
+  // What a gardener holds: '' nothing, 't0'..'t3' a garden tool, 'toy' this garden's silly toy.
+  function setHand(g, key) {
+    const u = g.userData;
+    if (u.handKey === key) return;
+    if (u.hand) u.inner.remove(u.hand);
+    u.hand = null; u.handKey = key;
+    if (!key) return;
+    const m = key === 'toy' ? toyModel(toyKind) : toolModel(Number(key.slice(1)));
+    m.scale.set(0.7, 0.7, 0.7); m.rotation.y = -Math.PI / 2;
+    const h = new THREE.Group();
+    h.position.set(0.3, 0.36, 0.12); h.add(m);
+    u.inner.add(h); u.hand = h;
+  }
+  function holdTool() { setHand(playerMesh, st.tool === -2 ? 'toy' : st.tool >= 0 ? 't' + L.tools[st.tool].col : ''); }
   function selectTool(id) {
     st.tool = st.tool === id ? -1 : id;
     holdTool(); refresh();
   }
 
-  function gardener(hex) {
+  // ---------- silly toys ----------
+  // One lies in every garden. It does nothing for the puzzle; it is for pestering the other gardeners.
+  const TOYS = [
+    { name: 'foam bat', verb: 'Bonk!', icon: '🏏', reach: 1.25 },
+    { name: 'party horn', verb: 'Honk!', icon: '🎺', reach: 0 },
+    { name: 'bubble wand', verb: 'Blow', icon: '🧼', reach: 2.4 },
+    { name: 'tickling feather', verb: 'Tickle', icon: '🪶', reach: 1.25 },
+    { name: 'squirting flower', verb: 'Squirt', icon: '🌻', reach: 2.6 },
+  ];
+  function toyModel(kind) {
+    const g = new THREE.Group(), c = th.acc;
+    if (kind === 0) {
+      g.add(cyl(0.11, 0.05, 0.7, c[0], 0, 0.3, 0, 10));
+      g.add(ball(0.11, c[0], 0, 0.65, 0));
+      g.add(cyl(0.06, 0.06, 0.06, 0x3d3a36, 0, -0.06, 0, 8));
+    } else if (kind === 1) {
+      const horn = cone(0.2, 0.5, c[0], 0.12, 0.2, 0, 12); horn.rotation.z = Math.PI / 2; g.add(horn);
+      const rim = cyl(0.21, 0.21, 0.04, c[1], -0.12, 0.2, 0, 12); rim.rotation.z = Math.PI / 2; g.add(rim);
+      g.add(ball(0.06, 0xf4efe0, 0.38, 0.2, 0));
+    } else if (kind === 2) {
+      g.add(box(0.05, 0.5, 0.05, c[1], 0, 0.1, 0));
+      const loop = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.03, 6, 14), mat(c[0]));
+      loop.position.y = 0.5; g.add(loop);
+      const film = ball(0.13, 0xdff4ff, 0, 0.5, 0, 1, { transparent: true, opacity: 0.5 }); film.scale.z = 0.2; g.add(film);
+    } else if (kind === 3) {
+      g.add(box(0.03, 0.4, 0.03, 0xf4efe0, 0, 0.05, 0));
+      const vane = ball(0.14, c[0], 0, 0.5, 0); vane.scale.set(1, 2.2, 0.25); vane.rotation.z = 0.2; g.add(vane);
+    } else {
+      g.add(box(0.04, 0.5, 0.04, 0x3f7d4a, 0, 0.1, 0));
+      for (let i = 0; i < 7; i++) g.add(ball(0.08, c[0], Math.cos(i * 0.9) * 0.15, 0.42 + Math.sin(i * 0.9) * 0.15, 0, 1));
+      g.add(ball(0.1, 0x6b4a22, 0, 0.42, 0.03));
+    }
+    return g;
+  }
+  function buildToy() {
     const g = new THREE.Group();
-    g.add(blob(0.3));
-    const inner = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.26, 0.5, 14), mat(hex));
-    body.position.y = 0.3; inner.add(body);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), mat(0xf6d7b0));
-    head.position.y = 0.72; inner.add(head);
-    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.33, 0.22, 16), mat(0xe9cf7a));
-    hat.position.y = 0.94; inner.add(hat);
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), mat(0xe8a98a));
-    nose.position.set(0, 0.7, 0.2); inner.add(nose);
+    g.position.set(cellX(L.sillyCell), 0, cellY(L.sillyCell));
+    g.add(blob(0.26));
+    const inner = toyModel(toyKind);
+    inner.position.y = 0.45;
     g.add(inner); g.userData.inner = inner;
     return g;
   }
 
+  // Short-lived bits flung about by the toys.
+  const parts = [];
+  const partGeo = { ball: new THREE.SphereGeometry(1, 8, 6), chip: new THREE.BoxGeometry(1, 1, 0.25) };
+  function spawn(shape, color, x, y, z, vx, vy, vz, size, life, grav, opts) {
+    const m = shape === 'emoji' ? sprite(color, size) : new THREE.Mesh(partGeo[shape], mat(color, opts));
+    if (shape !== 'emoji') m.scale.setScalar(size);
+    m.position.set(x, y, z);
+    world.add(m);
+    parts.push({ m, vx, vy, vz, size, life, age: 0, grav, spin: shape === 'chip' ? 6 + Math.random() * 6 : 0, flat: shape === 'emoji' });
+  }
+  function stepParts(dt) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.age += dt;
+      if (p.age >= p.life) { world.remove(p.m); parts.splice(i, 1); continue; }
+      p.vy -= p.grav * dt;
+      p.m.position.x += p.vx * dt; p.m.position.y += p.vy * dt; p.m.position.z += p.vz * dt;
+      if (p.m.position.y < 0.04 && p.grav > 0) { p.m.position.y = 0.04; p.vx = p.vz = p.vy = 0; }
+      if (p.spin) { p.m.rotation.x += p.spin * dt; p.m.rotation.y += p.spin * 0.7 * dt; }
+      const k = Math.min(1, (p.life - p.age) / (p.life * 0.3)) * p.size;
+      if (p.flat) p.m.scale.set(k, k, 1); else p.m.scale.setScalar(k);
+    }
+  }
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  // Every gardener on this screen: { g: mesh, x, z, me }.
+  function everyone() {
+    const list = [{ g: playerMesh, x: pl.x, z: pl.z, me: true }];
+    net.others.forEach((o) => { if (o.g) list.push({ g: o.g, x: o.x, z: o.z, me: false }); });
+    return list;
+  }
+  function gardenerByKey(key) {
+    if (key && key === net.me) return { g: playerMesh, x: pl.x, z: pl.z, me: true };
+    const o = net.others.get(key);
+    return o && o.g ? { g: o.g, x: o.x, z: o.z, me: false } : null;
+  }
+  // Show a toy being used by the gardener in src ({ g, x, z, a }) on the gardener named by victimKey.
+  function playFx(src, victimKey) {
+    const kind = toyKind, fx = Math.sin(src.a), fz = Math.cos(src.a);
+    src.g.userData.fx.swing = 0.3;
+    const victims = [];
+    if (kind === 1) { for (const v of everyone()) if (v.g !== src.g && Math.hypot(v.x - src.x, v.z - src.z) < 3.2) victims.push(v); }
+    else { const v = gardenerByKey(victimKey); if (v && v.g !== src.g) victims.push(v); }
+    const hx = src.x + fx * 0.45, hz = src.z + fz * 0.45;
+    if (kind === 1) {
+      for (let i = 0; i < 26; i++) spawn('chip', th.acc[i % 3], hx, 0.9, hz, fx * 1.5 + rnd(-1.6, 1.6), rnd(2, 4.5), fz * 1.5 + rnd(-1.6, 1.6), rnd(0.06, 0.1), rnd(1.2, 2), 7);
+      spawn('emoji', '🎉', hx, 1.3, hz, 0, 0.6, 0, 0.6, 0.9, 0);
+    } else if (kind === 2) {
+      for (let i = 0; i < 9; i++) spawn('ball', 0xdff4ff, hx, rnd(0.7, 1), hz, fx * rnd(0.8, 2.2) + rnd(-0.3, 0.3), rnd(0.1, 0.6), fz * rnd(0.8, 2.2) + rnd(-0.3, 0.3), rnd(0.07, 0.16), rnd(1, 1.9), -0.3, { transparent: true, opacity: 0.5 });
+    } else if (kind === 4) {
+      for (let i = 0; i < 12; i++) spawn('ball', 0x8fd0f2, hx, 0.8, hz, fx * rnd(2.6, 4.2) + rnd(-0.2, 0.2), rnd(0.8, 1.8), fz * rnd(2.6, 4.2) + rnd(-0.2, 0.2), rnd(0.04, 0.07), 0.9, 6);
+    } else if (kind === 3) {
+      for (let i = 0; i < 4; i++) spawn('chip', th.acc[0], hx + fx * 0.4, 0.8, hz + fz * 0.4, rnd(-0.6, 0.6), rnd(0.4, 1.2), rnd(-0.6, 0.6), 0.07, 1.2, 1.5);
+    }
+    for (const v of victims) {
+      const u = v.g.userData, dx = v.x - src.x, dz = v.z - src.z, d = Math.hypot(dx, dz) || 1;
+      if (kind === 0) {
+        u.fx.squash = 0.9; showIcon(v.g, '💫', 1.2);
+        for (let i = 0; i < 6; i++) spawn('emoji', '⭐', v.x, 1.1, v.z, rnd(-1.4, 1.4), rnd(1.5, 3), rnd(-1.4, 1.4), 0.24, 0.8, 6);
+        if (v.me) { pl.kx = dx / d * 5; pl.kz = dz / d * 5; }
+      } else if (kind === 1) {
+        u.fx.hop = 0.5; showIcon(v.g, '❗', 0.8);
+      } else if (kind === 2) {
+        u.fx.float = 1.8;
+        if (!u.bubble) { u.bubble = ball(0.62, 0xdff4ff, 0, 0.55, 0, 1, { transparent: true, opacity: 0.35, depthWrite: false }); u.inner.add(u.bubble); }
+        if (v.me) pl.slow = 1.8;
+      } else if (kind === 3) {
+        u.fx.wig = 1.5; showIcon(v.g, '😂', 1.5);
+        if (v.me) pl.dizzy = 1.5;
+      } else {
+        u.fx.wet = 2; showIcon(v.g, '💦', 1.4);
+        for (let i = 0; i < 8; i++) spawn('ball', 0x8fd0f2, v.x + rnd(-0.2, 0.2), rnd(0.5, 1), v.z + rnd(-0.2, 0.2), rnd(-0.8, 0.8), rnd(0.5, 2), rnd(-0.8, 0.8), 0.05, 0.9, 6);
+        if (v.me) { pl.kx = dx / d * 2.2; pl.kz = dz / d * 2.2; }
+      }
+    }
+  }
+  let toyCool = 0;
+  function useToy() {
+    const now = performance.now();
+    if (now < toyCool) return;
+    toyCool = now + 650;
+    const fx = Math.sin(pl.ang), fz = Math.cos(pl.ang), reach = TOYS[toyKind].reach;
+    let best = '', bestD = reach;
+    net.others.forEach((o, key) => {
+      const dx = o.x - pl.x, dz = o.z - pl.z, d = Math.hypot(dx, dz);
+      if (d < bestD && (d < 0.6 || (dx * fx + dz * fz) / d > 0.25)) { best = key; bestD = d; }
+    });
+    playFx({ g: playerMesh, x: pl.x, z: pl.z, a: pl.ang }, best);
+    if (net.role !== 'solo') say({ fx: { n: ++net.fxN, v: best } });
+  }
+
+  // ---------- theme ----------
+  // Each garden's look is grown from its seed: colours, light, how the hedges are clipped, what the
+  // paving is like, the shape of the trees and of the marvels. Nothing here touches the puzzle.
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const hsl = (h, s, l) => new THREE.Color().setHSL((((h % 360) + 360) % 360) / 360, clamp(s, 0, 1), clamp(l, 0, 1)).getHex();
+  const shade = (hex, k) => { const c = new THREE.Color(hex); return new THREE.Color(clamp(c.r * k, 0, 1), clamp(c.g * k, 0, 1), clamp(c.b * k, 0, 1)).getHex(); };
+  const cssHex = (hex) => '#' + ('00000' + hex.toString(16)).slice(-6);
+  function makeTheme(seed) {
+    const R = C.makeRng(C.mix(seed, 0x7e3e, 3));
+    const f = (a, b) => a + R.r() * (b - a);
+    const gh = R.r() < 0.3 ? f(0, 360) : f(68, 150);            // lawn hue: usually green, sometimes anything
+    const gs = f(0.26, 0.5), gl = f(0.56, 0.67);
+    const rel = R.r();                                           // how the hedge hue relates to the lawn
+    const hh = gh + (rel < 0.55 ? f(-28, 28) : rel < 0.8 ? (R.r() < 0.5 ? -1 : 1) * f(40, 110) : 180 + f(-30, 30));
+    const hs = f(0.3, 0.58), hl = f(0.29, 0.42);
+    const ph = R.r() < 0.6 ? f(22, 52) : gh + 180 + f(-50, 50);
+    const ps = f(0.18, 0.48), plt = Math.max(f(0.74, 0.84), gl + 0.13);
+    const wh = f(0, 360), ws = f(0.04, 0.22), wl = f(0.64, 0.78);
+    const a0 = f(0, 360), spread = f(70, 150), as = f(0.55, 0.85), al = f(0.52, 0.66);
+    const sunHue = R.r() < 0.75 ? f(25, 60) : f(190, 250);
+    const az = f(0.45, 2.7), el = f(0.9, 1.25);
+    return {
+      acc: [hsl(a0, as, al), hsl(a0 + spread, as, al), hsl(a0 - spread, as, al)],
+      grass: hsl(gh, gs, gl), outer: hsl(gh, gs, gl - 0.05),
+      room: [0, 1, 2].map((i) => { const h = gh + (i - 1) * f(8, 20), l = gl + f(0.06, 0.12); return [hsl(h, gs, l), hsl(h, gs, l - 0.035)]; }),
+      path: [hsl(ph, ps, plt), hsl(ph, ps, plt - 0.035)],
+      hedge: hsl(hh, hs, hl), hedgeLight: hsl(hh + f(-10, 10), hs, hl + 0.1),
+      leaf: hsl(hh + f(-25, 25), hs, hl + f(0.02, 0.12)),
+      wall: hsl(wh, ws, wl), stone: hsl(wh, ws * 0.7, wl - 0.14),
+      water: hsl(f(185, 215), f(0.45, 0.65), f(0.6, 0.7)),
+      wood: hsl(f(18, 40), f(0.3, 0.5), f(0.3, 0.42)),
+      sun: hsl(sunHue, 0.6, 0.9), sunI: f(0.32, 0.46), sky: hsl(sunHue, 0.5, 0.94), hemiI: f(0.64, 0.74),
+      sunDir: [Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)],
+      bush: {
+        h: f(0.36, 0.58), round: f(0.1, 0.3), bevel: f(0.04, 0.13), lump: R.r() < 0.5 ? f(0.3, 1) : 0, lumpR: f(0.2, 0.3),
+        bloom: R.r() < 0.4 ? f(0.2, 0.8) : 0, bloomCol: R.int(0, 2), jitter: f(0, 0.1), rows: R.int(4, 7), leafRound: R.r(),
+      },
+      ground: { tufts: R.int(5, 14), kind: R.r(), patches: R.int(2, 5) },
+      pave: { n: R.int(1, 4), gap: f(2, 6), round: f(0, 1), bond: R.r() < 0.5 ? 0.5 : f(0, 0.5), jit: f(0, 0.2) },
+      brick: { rows: R.int(2, 4), bond: f(0.25, 0.5) },
+      forest: { tiers: R.int(1, 3), round: R.r(), trunk: f(0.3, 0.8), size: f(0.8, 1.2), bloom: R.r() < 0.25 },
+    };
+  }
+  function applyTheme() {
+    scene.background = new THREE.Color(th.outer);
+    hemi.color.setHex(th.sky); hemi.groundColor.setHex(shade(th.grass, 0.8)); hemi.intensity = th.hemiI;
+    sun.color.setHex(th.sun); sun.intensity = th.sunI; sun.position.set(th.sunDir[0], th.sunDir[1], th.sunDir[2]);
+    document.documentElement.style.setProperty('--meadow', cssHex(th.outer));
+  }
+
+  // Toon surface textures, drawn in greys and tinted by each material's colour. All of them tile.
+  function rrect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath(); g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+  const grey = (v) => { v = Math.round(clamp(v, 0, 255)); return 'rgb(' + v + ',' + v + ',' + v + ')'; };
+  function tileTex(draw) {
+    const S = 128, cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    // Draws a shape nine times so that whatever crosses an edge comes back in on the far side.
+    const around = (x, y, fn) => { for (let dx = -S; dx <= S; dx += S) for (let dy = -S; dy <= S; dy += S) { g.save(); g.translate(x + dx, y + dy); fn(); g.restore(); } };
+    draw(g, S, around);
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  }
+  function makeTextures() {
+    for (const k of Object.keys(themeTex)) themeTex[k].dispose();
+    themeTex = {};
+    const R = C.makeRng(C.mix(L.seed, 0x7e87, 5)), f = (a, b) => a + R.r() * (b - a);
+    themeTex.grass = tileTex((g, S, around) => {
+      g.fillStyle = grey(232); g.fillRect(0, 0, S, S);
+      for (let i = 0; i < th.ground.patches; i++) {
+        const r = f(14, 30), sq = f(0.5, 0.9), rot = f(0, 3), v = R.r() < 0.5 ? 246 : 219;
+        around(f(0, S), f(0, S), () => { g.fillStyle = grey(v); g.beginPath(); g.ellipse(0, 0, r, r * sq, rot, 0, 7); g.fill(); });
+      }
+      g.lineCap = 'round'; g.lineWidth = 3;
+      for (let i = 0; i < th.ground.tufts; i++) {
+        const k = (th.ground.kind + R.r() * 0.3) % 1, v = R.r() < 0.7 ? 194 : 255, s = f(5, 9);
+        around(f(0, S), f(0, S), () => {
+          g.strokeStyle = g.fillStyle = grey(v);
+          if (k < 0.45) { g.beginPath(); g.moveTo(-s * 0.6, -s); g.lineTo(0, 0); g.lineTo(0, -s * 1.3); g.moveTo(0, 0); g.lineTo(s * 0.6, -s); g.stroke(); }
+          else if (k < 0.75) { for (let j = 0; j < 3; j++) { g.beginPath(); g.arc(Math.cos(j * 2.1) * s * 0.45, Math.sin(j * 2.1) * s * 0.45, s * 0.36, 0, 7); g.fill(); } }
+          else { g.beginPath(); g.arc(0, -s * 0.2, s * 0.3, 0, 7); g.fill(); g.beginPath(); g.moveTo(-s, 0); g.quadraticCurveTo(0, -s * 0.8, s, 0); g.stroke(); }
+        });
+      }
+    });
+    themeTex.path = tileTex((g, S, around) => {
+      const p = th.pave, n = p.n, cell = S / n, w = cell - p.gap * 2;
+      g.fillStyle = grey(198); g.fillRect(0, 0, S, S);
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+        const v = f(232, 255), x = c * cell + (r % 2 ? p.bond * cell : 0) + p.gap + f(-1, 1) * p.jit * cell * 0.3, y = r * cell + p.gap + f(-1, 1) * p.jit * cell * 0.3;
+        around(x, y, () => { g.fillStyle = grey(v); rrect(g, 0, 0, w, w, p.round * w * 0.45 + 2); g.fill(); });
+      }
+      for (let i = 0; i < 12; i++) { const r = f(1.5, 3); around(f(0, S), f(0, S), () => { g.fillStyle = grey(210); g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill(); }); }
+    });
+    themeTex.hedge = tileTex((g, S, around) => {
+      const b = th.bush, rows = b.rows, ls = S / rows;
+      g.fillStyle = grey(212); g.fillRect(0, 0, S, S);
+      g.lineWidth = 2.5; g.lineJoin = 'round';
+      for (let r = 0; r < rows; r++) for (let c = 0; c < rows; c++) {
+        const v = f(236, 255);
+        around((c + (r % 2 ? 0.5 : 0)) * ls + f(-2, 2), r * ls + f(-2, 2), () => {
+          g.fillStyle = grey(v); g.strokeStyle = grey(172);
+          g.beginPath();
+          if (b.leafRound > 0.5) g.arc(0, 0, ls * 0.56, 0, Math.PI);
+          else { g.moveTo(-ls * 0.55, 0); g.lineTo(0, ls * 0.95); g.lineTo(ls * 0.55, 0); }
+          g.closePath(); g.fill(); g.stroke();
+        });
+      }
+    });
+    themeTex.wall = tileTex((g, S, around) => {
+      const rows = th.brick.rows, h = S / rows, w = S / 2;
+      g.fillStyle = grey(200); g.fillRect(0, 0, S, S);
+      for (let r = 0; r < rows; r++) for (let c = 0; c < 2; c++) {
+        const v = f(234, 255);
+        around(c * w + (r % 2 ? th.brick.bond * w : 0) + 3, r * h + 3, () => { g.fillStyle = grey(v); rrect(g, 0, 0, w - 6, h - 6, 5); g.fill(); });
+      }
+    });
+    themeTex.water = tileTex((g, S, around) => {
+      g.fillStyle = grey(232); g.fillRect(0, 0, S, S);
+      g.lineWidth = 3; g.lineCap = 'round';
+      for (let i = 0; i < 9; i++) {
+        const w = f(10, 24), v = R.r() < 0.6 ? 255 : 205;
+        around(f(0, S), f(0, S), () => { g.strokeStyle = grey(v); g.beginPath(); g.moveTo(-w, 0); g.quadraticCurveTo(-w / 2, -5, 0, 0); g.quadraticCurveTo(w / 2, 5, w, 0); g.stroke(); });
+      }
+    });
+  }
+
+  // One mesh for a whole mass of hedge or wall tiles. Outer corners are rounded, exposed top edges
+  // are bevelled, and the vertex colours darken towards the ground (ambient occlusion).
+  function massGeometry(inAt, top, rad, bev, jit, R) {
+    const pos = [], nor = [], uv = [], col = [], K = 3;
+    const v = (x, y, z, nx, ny, nz, u, w, c) => { pos.push(x, y, z); nor.push(nx, ny, nz); uv.push(u, w); col.push(c, c, c); };
+    const SIDE = { n: [0, -1], w: [-1, 0], s: [0, 1], e: [1, 0] };
+    const CORNER = [[-1, -1, 'n', 'w'], [-1, 1, 'w', 's'], [1, 1, 's', 'e'], [1, -1, 'e', 'n']];   // anticlockwise seen from above
+    for (let cy = 0; cy < L.H; cy++) for (let cx = 0; cx < L.W; cx++) {
+      if (!inAt(cx, cy)) continue;
+      const ex = { n: !inAt(cx, cy - 1), s: !inAt(cx, cy + 1), w: !inAt(cx - 1, cy), e: !inAt(cx + 1, cy) };
+      const tint = 1 - (jit ? R.r() * jit : 0);
+      const ring = (ins) => {
+        const out = [];
+        for (const [sx, sz, a, b] of CORNER) {
+          const ix = ex[sx < 0 ? 'w' : 'e'] ? ins : 0, iz = ex[sz < 0 ? 'n' : 's'] ? ins : 0;
+          const px = cx + sx * (0.5 - ix), pz = cy + sz * (0.5 - iz), na = SIDE[a], nb = SIDE[b];
+          if (ex[a] && ex[b]) {
+            const r = Math.max(rad - ins, 0.02), ox = px - sx * r, oz = pz - sz * r, a0 = Math.atan2(na[1], na[0]);
+            for (let k = 0; k <= K; k++) { const t = a0 - (k / K) * Math.PI / 2, nx = Math.cos(t), nz = Math.sin(t); out.push([ox + nx * r, oz + nz * r, nx, nz]); }
+          } else for (let k = 0; k <= K; k++) { const n = k * 2 <= K ? na : nb; out.push([px, pz, n[0], n[1]]); }
+        }
+        return out;
+      };
+      const r0 = ring(0), r1 = ring(bev * 0.85), M = r0.length, y0 = -0.2, y1 = top - bev;
+      const dark = 0.6 * tint, mid = 0.96 * tint, lite = tint;
+      for (let i = 0; i < M; i++) {
+        const j = (i + 1) % M, p = r0[i], q = r0[j], p1 = r1[i], q1 = r1[j];
+        const straight = i % (K + 1) === K, hidden = straight && !ex[CORNER[(i / (K + 1)) | 0][3]];
+        const up = p[0] + p[1], uq = q[0] + q[1], moved = p[0] !== q[0] || p[1] !== q[1];
+        if (moved && !hidden) {
+          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], y0, q[1], q[2], 0, q[3], uq, y0, dark); v(q[0], y1, q[1], q[2], 0, q[3], uq, y1, mid);
+          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], y1, q[1], q[2], 0, q[3], uq, y1, mid); v(p[0], y1, p[1], p[2], 0, p[3], up, y1, mid);
+        }
+        if (moved || p1[0] !== q1[0] || p1[1] !== q1[1]) {
+          v(p[0], y1, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q[0], y1, q[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, y1, mid); v(q1[0], top, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite);
+          v(p[0], y1, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q1[0], top, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite); v(p1[0], top, p1[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, top, lite);
+          v(cx, top, cy, 0, 1, 0, cx, cy, lite); v(p1[0], top, p1[1], 0, 1, 0, p1[0], p1[1], lite); v(q1[0], top, q1[1], 0, 1, 0, q1[0], q1[1], lite);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    return geo;
+  }
+
+  // Ground-level ambient occlusion: soft dark bands painted where the ground meets something tall.
+  function aoLayer(shadows) {
+    const S = 20, W = L.W, H = L.H, cv = document.createElement('canvas');
+    cv.width = W * S; cv.height = H * S;
+    const g = cv.getContext('2d'), d = S * 0.55, INK = 'rgba(16,30,22,';
+    const tall = (x, y) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return false;
+      const c = y * W + x, t = L.cells[c];
+      return t === T.WALL || (t === T.HEDGE && !lowCell.has(c));
+    };
+    const band = (x0, y0, x1, y1, rx, ry, rw, rh) => {
+      const gr = g.createLinearGradient(x0, y0, x1, y1);
+      gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
+      g.fillStyle = gr; g.fillRect(rx, ry, rw, rh);
+    };
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (tall(x, y)) continue;
+      const px = x * S, py = y * S;
+      if (tall(x, y - 1)) band(0, py, 0, py + d, px, py, S, d);
+      if (tall(x, y + 1)) band(0, py + S, 0, py + S - d, px, py + S - d, S, d);
+      if (tall(x - 1, y)) band(px, 0, px + d, 0, px, py, d, S);
+      if (tall(x + 1, y)) band(px + S, 0, px + S - d, 0, px + S - d, py, d, S);
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        if (!tall(x + dx, y + dy) || tall(x + dx, y) || tall(x, y + dy)) continue;
+        const qx = px + (dx > 0 ? S : 0), qy = py + (dy > 0 ? S : 0), gr = g.createRadialGradient(qx, qy, 0, qx, qy, d);
+        gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
+        g.fillStyle = gr; g.fillRect(px + (dx > 0 ? S - d : 0), py + (dy > 0 ? S - d : 0), d, d);
+      }
+    }
+    for (const s of shadows) {
+      const qx = (s.x + 0.5) * S, qy = (s.z + 0.5) * S, gr = g.createRadialGradient(qx, qy, 0, qx, qy, s.r * S);
+      gr.addColorStop(0, INK + s.a + ')'); gr.addColorStop(0.65, INK + (s.a * 0.7) + ')'); gr.addColorStop(1, INK + '0)');
+      g.fillStyle = gr; g.fillRect(qx - s.r * S, qy - s.r * S, s.r * S * 2, s.r * S * 2);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    themeTex.ao = tex;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    m.rotation.x = -Math.PI / 2; m.position.set(W / 2 - 0.5, 0.034, H / 2 - 0.5); m.renderOrder = 1;
+    world.add(m);
+  }
+
+  // ---------- marvels ----------
+  // Sights to stumble on. Each builder draws into a group at the middle of its site, shapes its
+  // marvel from the theme and its own dice, and returns the soft shadow it casts: [radius, darkness].
+  const mesh = (geo, material, x, y, z) => { const m = new THREE.Mesh(geo, material); m.position.set(x, y, z); return m; };
+  const cyl = (rt, rb, h, color, x, y, z, seg, opts) => mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 14), mat(color, opts), x, y, z);
+  const ball = (r, color, x, y, z, sy, opts) => { const m = mesh(new THREE.SphereGeometry(r, 12, 9), mat(color, opts), x, y, z); if (sy) m.scale.y = sy; return m; };
+  const cone = (r, h, color, x, y, z, seg) => mesh(new THREE.ConeGeometry(r, h, seg || 12), mat(color), x, y, z);
+  const HEDGY = { tex: 'hedge' };
+  const BIG = {
+    tree(g, R, f) {
+      const h = f(1.0, 1.8), tr = f(0.2, 0.32), col = R.r() < 0.4 ? th.acc[R.int(0, 2)] : th.leaf, n = R.int(4, 7), cr = f(0.6, 0.85);
+      g.add(cyl(tr * 0.8, tr * 1.35, h, th.wood, 0, h / 2, 0, 9));
+      for (let i = 0; i < n; i++) {
+        const a = i * 2.4 + f(0, 1), rr = i ? f(0.35, 0.7) : 0;
+        g.add(ball(cr * (i ? f(0.65, 0.95) : 1.1), i % 2 ? shade(col, 0.9) : col, Math.cos(a) * rr, h + (i ? f(0, 0.45) : 0.5), Math.sin(a) * rr, f(0.75, 1), HEDGY));
+      }
+      if (R.r() < 0.55) {
+        const fc = th.acc[R.int(0, 2)];
+        for (let i = 0; i < 10; i++) { const a = f(0, 6.3), e = f(0.1, 1.2); g.add(ball(0.08, fc, Math.cos(a) * Math.cos(e) * cr * 1.3, h + 0.45 + Math.sin(e) * cr * 0.95, Math.sin(a) * Math.cos(e) * cr * 1.3)); }
+      }
+      return [1.7, 0.4];
+    },
+    fountain(g, R, f) {
+      const tiers = R.int(1, 3);
+      g.add(cyl(1.28, 1.34, 0.32, th.wall, 0, 0.16, 0, 20, { tex: 'wall' }));
+      g.add(cyl(1.12, 1.12, 0.04, th.water, 0, 0.31, 0, 20, { tex: 'water' }));
+      let y = 0.3, r = f(0.45, 0.6);
+      for (let t = 0; t < tiers; t++) {
+        const ch = f(0.3, 0.5);
+        g.add(cyl(0.1, 0.14, ch, th.stone, 0, y + ch / 2, 0, 8)); y += ch;
+        g.add(cyl(r, r * 0.5, 0.12, th.wall, 0, y + 0.06, 0, 14));
+        g.add(cyl(r * 0.85, r * 0.85, 0.03, th.water, 0, y + 0.115, 0, 14)); y += 0.12; r *= 0.62;
+      }
+      g.add(ball(0.11, th.acc[R.int(0, 2)], 0, y + 0.1, 0));
+      const drops = [], top = y + 0.15, water = shade(th.water, 1.25);
+      for (let i = 0; i < 10; i++) { const d = ball(0.05, water, 0, 0, 0); g.add(d); drops.push(d); }
+      tickers.push((now) => { drops.forEach((d, i) => { const p = (now / 1100 + i / 10) % 1, a = i * 2.4; d.position.set(Math.cos(a) * p * 0.95, top + p * 0.5 - p * p * (top + 0.2), Math.sin(a) * p * 0.95); }); });
+      return [1.6, 0.3];
+    },
+    pond(g, R, f) {
+      const sx = f(0.85, 1), sz = f(0.85, 1), n = R.int(9, 14), bloom = th.acc[R.int(0, 2)];
+      const w = cyl(1.3, 1.3, 0.05, th.water, 0, 0.03, 0, 22, { tex: 'water' }); w.scale.set(sx, 1, sz); g.add(w);
+      for (let i = 0; i < n; i++) {
+        const a = i / n * 6.283 + f(-0.1, 0.1), s = mesh(new THREE.DodecahedronGeometry(f(0.14, 0.24), 0), mat(th.stone), Math.cos(a) * 1.3 * sx, 0.08, Math.sin(a) * 1.3 * sz);
+        s.rotation.y = f(0, 3); g.add(s);
+      }
+      for (let i = R.int(3, 6); i > 0; i--) {
+        const a = f(0, 6.3), r = f(0.1, 0.9), x = Math.cos(a) * r * sx, z = Math.sin(a) * r * sz;
+        g.add(cyl(0.16, 0.16, 0.02, th.leaf, x, 0.065, z, 8));
+        if (R.r() < 0.5) g.add(ball(0.07, bloom, x, 0.11, z));
+      }
+      for (let i = R.int(3, 7); i > 0; i--) {
+        const a = f(0, 6.3), x = Math.cos(a) * 1.1 * sx, z = Math.sin(a) * 1.1 * sz, h = f(0.4, 0.8);
+        g.add(box(0.04, h, 0.04, th.leaf, x, h / 2, z)); g.add(box(0.07, 0.16, 0.07, th.wood, x, h, z));
+      }
+      const duck = sprite('🦆', 0.5); g.add(duck);
+      tickers.push((now) => { const a = now / 2600; duck.position.set(Math.cos(a) * 0.6 * sx, 0.3, Math.sin(a) * 0.6 * sz); });
+      return [1.5, 0.16];
+    },
+    parterre(g, R, f) {
+      const cols = [th.hedgeLight, th.acc[0], th.acc[1], th.acc[2]], Q = 3, s = 2.6 / (Q * 2), pat = [];
+      for (let i = 0; i < Q * Q; i++) pat.push(R.int(0, 3));
+      g.add(box(2.8, 0.1, 2.8, 0x5d4126, 0, 0.05, 0));
+      for (let i = 0; i < Q * 2; i++) for (let j = 0; j < Q * 2; j++) {
+        const qi = i < Q ? i : Q * 2 - 1 - i, qj = j < Q ? j : Q * 2 - 1 - j, k = pat[Math.min(qi, qj) * Q + Math.max(qi, qj)];
+        const x = (i - Q + 0.5) * s, z = (j - Q + 0.5) * s;
+        if (k === 0) g.add(box(s * 0.92, 0.26, s * 0.92, cols[0], x, 0.18, z, HEDGY));
+        else g.add(ball(s * 0.4, cols[k], x, 0.2, z, 0.7));
+      }
+      for (const [x, z, w, d] of [[0, -1.4, 2.9, 0.14], [0, 1.4, 2.9, 0.14], [-1.4, 0, 0.14, 2.9], [1.4, 0, 0.14, 2.9]]) g.add(box(w, 0.24, d, th.hedge, x, 0.17, z, HEDGY));
+      g.add(cyl(0.14, 0.2, 0.5, th.wall, 0, 0.3, 0, 8)); g.add(ball(0.2, th.acc[R.int(0, 2)], 0, 0.68, 0));
+      return [1.6, 0.18];
+    },
+    gazebo(g, R, f) {
+      const n = R.int(5, 8), rh = f(0.6, 1.1), ph = f(1.1, 1.4), post = shade(th.wall, 1.12);
+      g.add(cyl(1.3, 1.34, 0.14, th.wall, 0, 0.07, 0, n * 2, { tex: 'wall' }));
+      for (let i = 0; i < n; i++) { const a = (i + 0.5) / n * 6.283; g.add(cyl(0.06, 0.06, ph, post, Math.cos(a) * 1.1, 0.14 + ph / 2, Math.sin(a) * 1.1, 8)); }
+      g.add(cone(1.5, rh, th.acc[R.int(0, 2)], 0, 0.14 + ph + rh / 2, 0, n));
+      g.add(ball(0.11, th.acc[R.int(0, 2)], 0, 0.2 + ph + rh, 0));
+      g.add(cyl(0.3, 0.26, 0.36, th.wood, 0, 0.32, 0, 8));
+      return [1.7, 0.34];
+    },
+    stones(g, R, f) {
+      const n = R.int(5, 9), glow = th.acc[R.int(0, 2)];
+      for (let i = 0; i < n; i++) {
+        const a = i / n * 6.283 + f(-0.1, 0.1), h = f(0.7, 1.6);
+        const s = box(f(0.3, 0.45), h, f(0.2, 0.28), shade(th.stone, f(0.9, 1.12)), Math.cos(a) * 1.05, h / 2, Math.sin(a) * 1.05);
+        s.rotation.y = Math.PI / 2 - a; s.rotation.z = f(-0.08, 0.08); g.add(s);
+      }
+      g.add(cyl(0.4, 0.46, 0.3, th.stone, 0, 0.15, 0, 6));
+      const gem = mesh(new THREE.OctahedronGeometry(0.22, 0), mat(0x000000, { emissive: glow }), 0, 0.75, 0); g.add(gem);
+      tickers.push((now) => { gem.rotation.y = now / 900; gem.position.y = 0.75 + Math.sin(now / 600) * 0.08; });
+      return [1.5, 0.26];
+    },
+    mushrooms(g, R, f) {
+      const cap = th.acc[R.int(0, 2)], stem = 0xf3ead6;
+      const one = (x, z, s) => {
+        const h = f(0.7, 1.3) * s, r = f(0.7, 1.0) * s, sq = f(0.5, 0.8);
+        g.add(cyl(0.16 * s, 0.24 * s, h, stem, x, h / 2, z, 10));
+        const c = mesh(new THREE.SphereGeometry(r, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(cap), x, h - 0.05, z); c.scale.y = sq; g.add(c);
+        g.add(cyl(r * 0.98, r * 0.98, 0.04, shade(stem, 0.88), x, h - 0.06, z, 14));
+        for (let k = 0; k < 5; k++) { const a = f(0, 6.28), e = f(0.5, 1.3); g.add(ball(0.1 * s, 0xffffff, x + Math.cos(a) * Math.cos(e) * r, h - 0.05 + Math.sin(e) * r * sq, z + Math.sin(a) * Math.cos(e) * r, 0.5)); }
+      };
+      one(0, 0, 1.1);
+      for (let i = R.int(2, 4); i > 0; i--) { const a = i * 1.9 + f(0, 1), d = f(0.8, 1.1); one(Math.cos(a) * d, Math.sin(a) * d, f(0.35, 0.55)); }
+      return [1.4, 0.32];
+    },
+    topiary(g, R, f) {
+      const tiers = R.int(2, 4), pot = hsl(f(8, 28), 0.5, 0.5);
+      g.add(cyl(0.5, 0.38, 0.4, pot, 0, 0.2, 0, 10));
+      let y = 0.4, s = f(0.6, 0.75);
+      for (let t = 0; t < tiers; t++) {
+        const k = R.int(0, 2);
+        if (k === 0) { g.add(ball(s, th.hedge, 0, y + s * 0.9, 0, 1, HEDGY)); y += s * 1.7; }
+        else if (k === 1) { g.add(mesh(new THREE.ConeGeometry(s, s * 2, 10), mat(th.hedge, HEDGY), 0, y + s, 0)); y += s * 1.6; }
+        else { const b = box(s * 1.5, s * 1.5, s * 1.5, th.hedge, 0, y + s * 0.75, 0, HEDGY); b.rotation.y = f(0, 1.5); g.add(b); y += s * 1.5; }
+        if (t < tiers - 1) { g.add(cyl(0.06, 0.06, 0.2, th.wood, 0, y + 0.04, 0, 6)); y += 0.1; }
+        s *= f(0.6, 0.75);
+      }
+      for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.add(cyl(0.2, 0.15, 0.2, pot, x, 0.1, z, 8)); g.add(ball(0.28, th.hedgeLight, x, 0.42, z, 1, HEDGY)); }
+      return [1.3, 0.3];
+    },
+    well(g, R, f) {
+      const bloom = th.acc[R.int(0, 2)];
+      g.add(cyl(0.75, 0.8, 0.6, th.wall, 0, 0.3, 0, 12, { tex: 'wall' }));
+      g.add(cyl(0.6, 0.6, 0.02, shade(th.water, 0.55), 0, 0.56, 0, 12));
+      for (const sx of [-1, 1]) g.add(box(0.1, 1.5, 0.1, th.wood, sx * 0.72, 0.75, 0));
+      g.add(box(1.6, 0.08, 0.08, th.wood, 0, 1.3, 0));
+      const roof = cone(1.15, f(0.5, 0.8), th.acc[R.int(0, 2)], 0, 1.8, 0, 4); roof.rotation.y = Math.PI / 4; g.add(roof);
+      g.add(box(0.03, 0.5, 0.03, 0xd8cba8, 0.1, 1.05, 0)); g.add(cyl(0.13, 0.1, 0.2, th.wood, 0.1, 0.75, 0, 8));
+      for (let i = 0; i < 8; i++) { const a = f(0, 6.3), d = f(0.95, 1.3); g.add(ball(0.08, bloom, Math.cos(a) * d, 0.1, Math.sin(a) * d)); }
+      return [1.3, 0.3];
+    },
+  };
+  // Small marvels stand where a single hedge post would have been.
+  const SMALL = {
+    sundial(g, R, f) {
+      g.add(cyl(0.12, 0.2, 0.5, th.wall, 0, 0.3, 0, 8)); g.add(cyl(0.36, 0.2, 0.1, th.wall, 0, 0.6, 0, 12));
+      if (R.r() < 0.5) {
+        g.add(cyl(0.3, 0.3, 0.02, th.water, 0, 0.655, 0, 12));
+        const b = sprite('🐦', 0.36); g.add(b);
+        tickers.push((now) => { b.position.y = 0.92 + Math.abs(Math.sin(now / 300)) * 0.06; });
+      } else { const gn = box(0.03, 0.22, 0.3, th.acc[0], 0, 0.76, 0); gn.rotation.x = 0.5; g.add(gn); }
+    },
+    lantern(g, R, f) {
+      const h = f(1.0, 1.4);
+      g.add(cyl(0.05, 0.08, h, 0x3d3a36, 0, 0.05 + h / 2, 0, 8));
+      const lamp = mesh(new THREE.BoxGeometry(0.26, 0.3, 0.26), mat(0x000000, { emissive: 0xffe08a }), 0, h + 0.2, 0); g.add(lamp);
+      const cap = cone(0.26, 0.2, th.acc[R.int(0, 2)], 0, h + 0.45, 0, 4); cap.rotation.y = Math.PI / 4; g.add(cap);
+      tickers.push((now) => { lamp.scale.setScalar(1 + Math.sin(now / 230) * 0.05); });
+    },
+    hive(g, R, f) {
+      g.add(box(0.8, 0.08, 0.5, th.wood, 0, 0.35, 0));
+      for (const x of [-0.3, 0.3]) g.add(box(0.08, 0.3, 0.4, th.wood, x, 0.18, 0));
+      for (const x of [-0.2, 0.2]) for (let k = 0; k < 4; k++) g.add(cyl(0.17 - k * 0.035, 0.19 - k * 0.035, 0.1, 0xe2b85a, x, 0.44 + k * 0.1, 0, 10));
+      const bees = [0, 1, 2].map(() => { const b = sprite('🐝', 0.2); g.add(b); return b; });
+      tickers.push((now) => { bees.forEach((b, i) => { const a = now / (500 + i * 130) + i * 2; b.position.set(Math.cos(a) * 0.5, 0.8 + Math.sin(a * 1.7) * 0.15, Math.sin(a) * 0.4); }); });
+    },
+  };
+  // Decide which marvels this garden has: the big sites the generator left, plus a stream or small ones.
+  function planMarvels(R) {
+    const W = L.W, H = L.H, plan = { big: [], small: [], stream: [] };
+    const bigKinds = R.shuffle(Object.keys(BIG));
+    L.marvels.forEach((m, i) => plan.big.push({ kind: bigKinds[i], c: m.c }));
+    const free = (c) => {
+      const x = c % W, y = (c / W) | 0;
+      return x > 0 && y > 0 && x < W - 1 && y < H - 1 && L.cells[c] === T.HEDGE && !L.fixtureAt[c] && !lowCell.has(c) &&
+        ![c - W, c + 1, c + W, c - 1].some((q) => L.gateAt[q]);
+    };
+    const want = R.shuffle(['stream', 'sundial', 'lantern', 'hive']).slice(0, Math.max(0, R.int(2, 3) - plan.big.length));
+    for (let kind of want) {
+      if (kind === 'stream') {
+        const runs = [];
+        for (const step of [1, W]) for (let c = 0; c < W * H; c++) {
+          if (!free(c) || free(c - step)) continue;
+          const run = [];
+          for (let q = c; free(q) && (step === W || ((q / W) | 0) === ((c / W) | 0)); q += step) run.push(q);
+          if (run.length >= 3) runs.push(run);
+        }
+        if (runs.length) {
+          runs.sort((a, b) => b.length - a.length);
+          plan.stream = R.pick(runs.slice(0, 4)).slice(0, 8);
+          plan.stream.forEach((c) => lowCell.add(c));
+          continue;
+        }
+        kind = 'sundial';
+      }
+      const posts = [];
+      for (let y = 2; y < H - 2; y += 2) for (let x = 2; x < W - 2; x += 2) {
+        const c = y * W + x;
+        if (free(c) && [c - W, c + 1, c + W, c - 1].filter((q) => L.cells[q] === T.PATH).length >= 3) posts.push(c);
+      }
+      if (!posts.length || plan.small.some((s) => s.kind === kind)) continue;
+      const c = R.pick(posts);
+      lowCell.add(c); plan.small.push({ kind, c });
+    }
+    return plan;
+  }
+
   function buildWorld() {
     if (world) {
+      for (const p of parts) world.remove(p.m);
+      parts.length = 0;
       scene.remove(world);
       world.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
     }
+    for (const k of Object.keys(matCache)) { matCache[k].dispose(); delete matCache[k]; }
+    th = makeTheme(L.seed);
+    hedgeH = th.bush.h;
+    makeTextures(); applyTheme();
+    toyKind = C.makeRng(C.mix(L.seed, 0x70f, 1)).int(0, TOYS.length - 1);
     world = new THREE.Group();
     scene.add(world);
     batches = new Map();
     statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; keyMesh = []; toolMesh = []; bedMesh = []; anims.length = 0;
-    const R = C.makeRng(L.seed ^ 0x51ed);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), mat(0x86b871));
-    ground.rotation.x = -Math.PI / 2; ground.position.set(L.W / 2, -0.21, L.H / 2);
+    tickers = []; lowCell = new Set(); toyMesh = null;
+    const R = C.makeRng(L.seed ^ 0x51ed), f = (a, b) => a + R.r() * (b - a);
+    const plan = planMarvels(C.makeRng(C.mix(L.seed, 0x3a7e1, 2)));
+    const W = L.W, H = L.H, shadows = [];
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), mat(th.outer, { tex: 'grass' }));
+    const guv = ground.geometry.attributes.uv;
+    for (let i = 0; i < guv.count; i++) guv.setXY(i, guv.getX(i) * 160, guv.getY(i) * 160);
+    ground.rotation.x = -Math.PI / 2; ground.position.set(W / 2, -0.21, H / 2);
     world.add(ground);
+    const hedgeAt = (x, y) => x >= 0 && y >= 0 && x < W && y < H && L.cells[y * W + x] === T.HEDGE && !lowCell.has(y * W + x);
+    const wallAt = (x, y) => x >= 0 && y >= 0 && x < W && y < H && L.cells[y * W + x] === T.WALL;
     for (let c = 0; c < L.cells.length; c++) {
       const x = cellX(c), y = cellY(c), t = L.cells[c];
       if (t === T.FLOOR || t === T.ROCK) {
         let r = L.roomOf[c];
         if (r < 0) r = L.rooms.findIndex((rm) => x >= rm.x0 && x < rm.x0 + rm.w && y >= rm.y0 && y < rm.y0 + rm.h);
-        sbox(1, 0.2, 1, ROOM_TINT[Math.max(0, r) % 3][(x + y) % 2], x, -0.1, y);
+        sbox(1, 0.2, 1, th.room[Math.max(0, r) % 3][(x + y) % 2], x, -0.1, y, 'grass');
         if (t === T.ROCK) {
-          const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.4, 0), mat(0x8d9088));
+          const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.4, 0), mat(th.stone));
           m.position.set(x, 0.24, y); m.scale.set(1, 0.75, 1); m.rotation.y = R.r() * 3;
           world.add(m);
+          shadows.push({ x, z: y, r: 0.55, a: 0.3 });
         }
         if (L.flower[c]) {
           const hex = FLOWER_HEX[L.flower[c]];
@@ -364,14 +1008,14 @@
           for (let i = 0; i < 6; i++) sball(0.07, hex, x + (R.r() - 0.5) * 0.74, 0.1, y + (R.r() - 0.5) * 0.74);
         }
         if (L.pond[c]) {
-          sbox(0.96, 0.05, 0.96, 0x6fb7d9, x, 0.0, y);
+          sbox(0.96, 0.05, 0.96, 0x6fb7d9, x, 0.0, y, 'water');
           sball(0.1, 0x4f9a55, x - 0.2, 0.02, y + 0.15);
         }
         if (L.moss[c]) sbox(0.9, 0.05, 0.9, 0x355e33, x, 0.0, y);
         if (L.arrow[c] >= 0) {
           sbox(0.9, 0.04, 0.9, 0xe2a04a, x, 0.0, y);
           const ar = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.74), new THREE.MeshBasicMaterial({ map: arrowTex(), transparent: true, depthWrite: false }));
-          ar.rotation.x = -Math.PI / 2; ar.rotation.z = -L.arrow[c] * Math.PI / 2; ar.position.set(x, 0.03, y);
+          ar.rotation.x = -Math.PI / 2; ar.rotation.z = -L.arrow[c] * Math.PI / 2; ar.position.set(x, 0.04, y); ar.renderOrder = 2;
           world.add(ar);
         }
         if (L.pillarAt[c]) {
@@ -382,14 +1026,32 @@
           pillarMesh.push({ m, c });
         }
       } else if (t === T.PATH || t === T.DOOR) {
-        sbox(1, 0.2, 1, (x + y) % 2 ? 0xe6d3a3 : 0xdfca96, x, -0.1, y);
-      } else if (t === T.WALL) {
-        sbox(1, WALL_H + 0.2, 1, 0xcdb994, x, (WALL_H - 0.2) / 2, y);
-        sbox(1.04, 0.08, 1.04, 0xdccaa6, x, WALL_H, y);
+        sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
+      } else if (t === T.MARVEL) {
+        sbox(1, 0.2, 1, th.room[0][(x + y) % 2], x, -0.1, y, 'grass');
+      } else if (t === T.HEDGE && lowCell.has(c)) {
+        if (plan.stream.includes(c)) {
+          sbox(1, 0.1, 1, shade(th.stone, 0.8), x, -0.15, y);
+          sbox(1, 0.07, 1, th.water, x, -0.065, y, 'water');
+          if (R.r() < 0.6) { const pr = f(0.09, 0.15); inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + f(-0.38, 0.38), -0.02, y + f(-0.38, 0.38), pr, pr * 0.6, pr); }
+          if (R.r() < 0.35) { const lx = x + f(-0.25, 0.25), lz = y + f(-0.25, 0.25); sbox(0.26, 0.02, 0.26, th.leaf, lx, -0.02, lz); sball(0.06, th.acc[0], lx, 0.01, lz); }
+          if (R.r() < 0.3) { const rh = f(0.3, 0.55); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf), x + f(-0.4, 0.4), rh / 2 - 0.03, y + f(-0.4, 0.4), 0.04, rh, 0.04); }
+        } else {
+          sbox(1, 0.2, 1, th.grass, x, -0.1, y, 'grass');
+          sbox(0.9, 0.1, 0.9, th.wall, x, 0.05, y, 'wall');
+        }
       } else if (t === T.HEDGE) {
-        sbox(1, HEDGE_H + 0.2, 1, (x * 7 + y * 3) % 5 ? 0x4f8a4a : 0x47803f, x, (HEDGE_H - 0.2) / 2, y);
+        if (L.fixtureAt[c]) continue;
+        const b = th.bush;
+        if (b.lump && R.r() < b.lump) inst('lump', () => new THREE.SphereGeometry(1, 10, 7), () => mat(th.hedgeLight, HEDGY), x + f(-0.14, 0.14), hedgeH - 0.04, y + f(-0.14, 0.14), b.lumpR, b.lumpR * 0.55, b.lumpR, f(0, 3));
+        if (b.bloom && R.r() < b.bloom) {
+          for (let i = R.int(1, 3); i > 0; i--) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), hedgeH + 0.02, y + f(-0.38, 0.38));
+          if (!hedgeAt(x, y + 1)) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), f(0.12, hedgeH - 0.1), y + 0.5);
+        }
       }
     }
+    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), mat(th.hedge, { tex: 'hedge', vertexColors: true })));
+    world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), mat(th.wall, { tex: 'wall', vertexColors: true })));
     L.rooms.forEach((room) => {
       if (room.plate >= 0) {
         sbox(0.72, 0.07, 0.72, 0xa58fd0, cellX(room.plate), 0.0, cellY(room.plate));
@@ -408,29 +1070,53 @@
         rimM.rotation.x = -Math.PI / 2; rimM.position.set(cellX(q[0]) + 0.5, 0.03, cellY(q[0]) + 0.5); world.add(rimM);
       }
     });
-    flushBatches();
+    // The woods outside the garden wall, in this theme's kind of tree.
+    const fo = th.forest;
     for (let i = 0; i < 70; i++) {
-      const side = R.int(0, 3), along = R.r(), out = 1.2 + R.r() * 3, s = 0.8 + R.r() * 0.6;
-      const tx = side === 1 ? L.W - 1 + out : side === 3 ? -out : along * (L.W + 4) - 2;
-      const tz = side === 0 ? -out : side === 2 ? L.H - 1 + out : along * (L.H + 4) - 2;
-      world.add(box(0.2 * s, 0.5 * s, 0.2 * s, 0x7a5a36, tx, 0.25 * s - 0.2, tz));
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.62 * s, 1.5 * s, 7), mat(R.r() < 0.5 ? 0x3f7d4a : 0x4a8a52));
-      cone.position.set(tx, 1.15 * s - 0.2, tz); world.add(cone);
+      const side = R.int(0, 3), along = R.r(), out = 1.2 + R.r() * 3, s = (0.8 + R.r() * 0.6) * fo.size;
+      const tx = side === 1 ? W - 1 + out : side === 3 ? -out : along * (W + 4) - 2;
+      const tz = side === 0 ? -out : side === 2 ? H - 1 + out : along * (H + 4) - 2;
+      const trunk = fo.trunk * s, col = fo.bloom && R.r() < 0.4 ? th.acc[R.int(0, 2)] : R.r() < 0.5 ? th.leaf : th.hedge;
+      inst('trunk', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.wood), tx, trunk / 2 - 0.2, tz, 0.2 * s, trunk, 0.2 * s);
+      for (let t = 0; t < fo.tiers; t++) {
+        const k = 1 - t * 0.24, y = trunk - 0.2 + t * 0.5 * s;
+        if (fo.round > 0.5) inst('crownS' + col, () => new THREE.SphereGeometry(1, 9, 7), () => mat(col), tx, y + 0.5 * s * k, tz, 0.62 * s * k, 0.6 * s * k, 0.62 * s * k);
+        else inst('crownC' + col, () => new THREE.ConeGeometry(1, 1, 7), () => mat(col), tx, y + 0.6 * s * k, tz, 0.66 * s * k, 1.2 * s * k, 0.66 * s * k);
+      }
     }
+    flushBatches();
+    for (const m of plan.big) {
+      const g = new THREE.Group(), MR = C.makeRng(C.mix(L.seed, m.c, 11));
+      g.position.set(cellX(m.c), 0, cellY(m.c));
+      const sh = BIG[m.kind](g, MR, (a, b) => a + MR.r() * (b - a));
+      shadows.push({ x: cellX(m.c), z: cellY(m.c), r: sh[0], a: sh[1] });
+      world.add(g);
+    }
+    for (const m of plan.small) {
+      const g = new THREE.Group(), MR = C.makeRng(C.mix(L.seed, m.c, 13));
+      g.position.set(cellX(m.c), 0.05, cellY(m.c));
+      SMALL[m.kind](g, MR, (a, b) => a + MR.r() * (b - a));
+      shadows.push({ x: cellX(m.c), z: cellY(m.c), r: 0.75, a: 0.25 });
+      world.add(g);
+    }
+    tickers.push((now) => { themeTex.water.offset.set((now / 9000) % 1, (now / 14000) % 1); });
+    aoLayer(shadows);
     L.statues.forEach((_, s) => { const g = buildStatue(s); statueMesh.push(g); world.add(g); });
-    L.fixtures.forEach((f) => {
-      const g = buildFixture(f); fixtureMesh.push(g); world.add(g);
-      if (f.type === 'lever') leverMesh.push({ g, f });
+    L.fixtures.forEach((f2) => {
+      const g = buildFixture(f2); fixtureMesh.push(g); world.add(g);
+      if (f2.type === 'lever') leverMesh.push({ g, f: f2 });
     });
     L.gates.forEach((gt) => { const g = buildGate(gt); gateMesh.push(g); world.add(g); });
     L.keys.forEach((k) => { const g = buildKey(k); keyMesh.push(g); world.add(g); });
     L.tools.forEach((t) => { const g = buildTool(t); toolMesh.push(g); world.add(g); });
-    playerMesh = gardener(0xd9694a);
+    if (L.sillyCell >= 0) { toyMesh = buildToy(); world.add(toyMesh); }
+    playerMesh = gardener(myColor());
     world.add(playerMesh);
     holdTool();
     ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.47, 28), new THREE.MeshBasicMaterial({ color: 0xfff1a8, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false }));
     ring.rotation.x = -Math.PI / 2; ring.renderOrder = 5;
     world.add(ring);
+    signNear.f = null;
   }
 
   // ---------- state ----------
@@ -456,8 +1142,13 @@
     L.keys.forEach((k, i) => { keyMesh[i].visible = !((st.keys >> k.id) & 1); });
     L.tools.forEach((t, i) => { toolMesh[i].visible = !((st.tools >> t.id) & 1); });
     for (const bm of bedMesh) for (let col = 1; col <= 3; col++) bm.patches[col].visible = st.pos[bm.b.slot] === col;
-    if (st.tool >= 0 && !((st.tools >> st.tool) & 1)) { st.tool = -1; holdTool(); }
+    if (toyMesh) toyMesh.visible = !st.silly;
+    if ((st.tool >= 0 && !((st.tools >> st.tool) & 1)) || (st.tool === -2 && !st.silly)) { st.tool = -1; holdTool(); }
     let bh = '';
+    if (st.silly) {
+      bh += '<button type="button" data-tool="-2"' + (st.tool === -2 ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') +
+        ' aria-label="' + TOYS[toyKind].name + '" title="' + TOYS[toyKind].name + '">' + TOYS[toyKind].icon + '</button>';
+    }
     for (const t of L.tools) if ((st.tools >> t.id) & 1) {
       bh += '<button type="button" data-tool="' + t.id + '"' + (st.tool === t.id ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') +
         ' style="background:' + TOOL_CSS[t.col] + '" aria-label="' + C.TOOL_NAMES[t.col] + '" title="' + C.TOOL_NAMES[t.col] + '">' + (t.col ? '💧' : '⛏️') + '</button>';
@@ -520,13 +1211,44 @@
 
   function animate(dur, fn, done) { anims.push({ t: 0, dur, fn, done }); }
 
+  function readSign(f) {
+    signNear.f = f; signNear.done = true;
+    readSigns.add(f.id);
+    const c = L.clues[f.clue];
+    refresh();
+    showDialog(f.stone ? 'Carving on a rock' : f.cross ? 'Sign about two gardens' : 'Sign about the ' + L.rooms[c.rooms[0]].name + ' Garden',
+      '<p class="clue">' + c.text + '</p><p class="state ' + (truths[f.clue] ? 'yes' : 'no') + '">' +
+      (truths[f.clue] ? 'True right now.' : 'Not true yet.') + '</p>');
+  }
+  // A sign opens by itself for a gardener who stands beside it for a second and a half.
+  // One they have read before waits until they stand still, so it does not get in the way of work.
+  const signNear = { f: null, t: 0, done: false };
+  function signIcon(f, k) { const sp = fixtureMesh[f.id].userData.icon, b = (f.stone ? 0.46 : 0.5) * k; sp.scale.set(b, b, 1); }
+  function watchSigns(dt, moving) {
+    const pc = playerCell();
+    let f = null;
+    for (const d of [pl.face, 0, 1, 2, 3]) {
+      const q = L.fixtureAt[pc + C.dirStep(L, d)];
+      if (q && q.type === 'sign') { f = q; break; }
+    }
+    if (f !== signNear.f) {
+      if (signNear.f) signIcon(signNear.f, 1);
+      signNear.f = f; signNear.t = 0; signNear.done = false;
+      return;
+    }
+    if (!f || signNear.done) return;
+    if (!moving || !readSigns.has(f.id)) signNear.t += dt;
+    signIcon(f, 1 + 0.45 * Math.min(1, signNear.t / 1.5));
+    if (signNear.t >= 1.5) { signIcon(f, 1); readSign(f); }
+  }
+
   function interact() {
     if (!L || $('veil').hidden === false) return;
     if (!$('dialog').hidden) { closeDialog(); return; }
     if (!$('notes').hidden) { $('notes').hidden = true; return; }
     if (won || anims.length || net.pending) return;
     const ctx = myCtx(), a = probe(ctx);
-    if (!a) { if (st.held >= 0) toast('No room to set it down there.'); return; }
+    if (!a) { if (st.held >= 0) toast('No room to set it down there.'); else if (st.tool === -2) useToy(); return; }
     // Things that only concern this gardener: reading, asking, and moves that cannot happen.
     if (a.t === 'stuck') {
       const mesh = statueMesh[a.s], bx = mesh.position.x;
@@ -537,12 +1259,7 @@
     } else if (a.t === 'barred') {
       toast('Barred. A ' + C.LEVER_NAMES[a.g.lever] + ' lever somewhere moves it.');
     } else if (a.t === 'sign') {
-      readSigns.add(a.f.id);
-      const c = L.clues[a.f.clue];
-      refresh();
-      showDialog(a.f.stone ? 'Carving on a rock' : a.f.cross ? 'Sign about two gardens' : 'Sign about the ' + L.rooms[c.rooms[0]].name + ' Garden',
-        '<p class="clue">' + c.text + '</p><p class="state ' + (truths[a.f.clue] ? 'yes' : 'no') + '">' +
-        (truths[a.f.clue] ? 'True right now.' : 'Not true yet.') + '</p>');
+      readSign(a.f);
     } else if (a.t === 'plaque') {
       showDialog(L.rooms[a.f.room].name + ' Garden', rulesHtml(a.f.room));
     } else if (a.t === 'oracle') {
@@ -749,7 +1466,15 @@
   }
   function roomLost() { const was = net.role; net.room = null; if (was !== 'solo') leaveGame('The link to the other gardeners was lost.'); }
   function useRoom(room) { net.room = room; if (room.id) net.me = room.id; room.onPeers(onPeers, roomLost); }
-  const PLAYER_HEX = [0x4f7fd9, 0x8a5fc9, 0x2bb3a3, 0xd15fa8, 0xe2a04a, 0x5a8f3c];
+  // The host is always the first colour and hands every guest another, so all screens agree.
+  function colorOf(peer) {
+    if (peer === (net.role === 'host' ? net.me : net.host)) return 0;
+    if (net.colors[peer]) return net.colors[peer];
+    let h = 0;
+    for (let i = 0; i < peer.length; i++) h = (h * 31 + peer.charCodeAt(i)) >>> 0;
+    return 1 + h % 7;
+  }
+  const myColor = () => (net.role === 'guest' && net.me ? colorOf(net.me) : 0);
   const CHANGES = { move: 1, pick: 1, put: 1, unlock: 1, lever: 1, winch: 1, spin: 1, bell: 1, tool: 1 };
   const validSeed = (v) => Number.isInteger(v) && v >= 1 && v <= 9999999;
   const say = (patch) => { if (net.room) net.room.presence(patch).catch(() => {}); };
@@ -783,7 +1508,7 @@
   function publish() {
     const g = {
       seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, k: st.keys, t: st.tools,
-      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, ak: net.acks,
+      o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, si: st.silly, cl: net.colors, ak: net.acks,
     };
     const js = JSON.stringify(g);
     if (js === net.lastJson) return;
@@ -801,7 +1526,7 @@
     }
     if (!net.room || !net.me) { toast('Playing together is not available in this view.'); return; }
     if (net.role === 'guest') return;
-    if (net.role !== 'host') { net.role = 'host'; net.acks = {}; net.handled = {}; net.lastJson = ''; }
+    if (net.role !== 'host') { net.role = 'host'; net.acks = {}; net.handled = {}; net.lastJson = ''; net.colors = {}; }
     publish(); updateMp();
     showInvite();
   }
@@ -811,6 +1536,12 @@
     for (const p of net.peers) {
       const pr = p.presence;
       if (p.sameTab || !pr || pr.j !== net.me) continue;
+      if (!net.colors[p.peer]) {
+        const used = new Set(Object.keys(net.colors).map((k) => net.colors[k]));
+        let i = 1;
+        while (used.has(i) && i < 7) i++;
+        net.colors[p.peer] = i; changed = true;
+      }
       if (Array.isArray(pr.rd)) for (const id of pr.rd.slice(0, 60)) {
         if (Number.isInteger(id) && L.fixtures[id] && L.fixtures[id].type === 'sign' && !readSigns.has(id)) { readSigns.add(id); changed = true; }
       }
@@ -819,6 +1550,7 @@
         const key = L.keyAt[c], tool = L.toolAt[c];
         if (key && !((st.keys >> key.id) & 1)) { st.keys |= 1 << key.id; toast('Another gardener found the ' + C.KEY_NAMES[key.id] + ' key.'); changed = true; }
         if (tool && !((st.tools >> tool.id) & 1)) { st.tools |= 1 << tool.id; toast('Another gardener found the ' + C.TOOL_NAMES[tool.col] + '.'); changed = true; }
+        if (c === L.sillyCell && !st.silly) { st.silly = 1; toast('Another gardener found a ' + TOYS[toyKind].name + '. Now everyone has one.'); changed = true; }
       }
       const rq = pr.rq;
       if (rq && Number.isInteger(rq.id) && net.handled[p.peer] !== rq.id) {
@@ -891,7 +1623,16 @@
     for (const k of L.keys) if (((keys >> k.id) & 1) && !((st.keys >> k.id) & 1) && net.lastApplied) toast('The ' + C.KEY_NAMES[k.id] + ' key has been found.');
     for (const t of L.tools) if (((tools >> t.id) & 1) && !((st.tools >> t.id) & 1)) {
       if (net.lastApplied) toast('The ' + C.TOOL_NAMES[t.col] + ' has been found.');
-      if (st.tool < 0) st.tool = t.id;
+      if (st.tool === -1) st.tool = t.id;
+    }
+    if (g.si && !st.silly) {
+      st.silly = 1;
+      if (net.lastApplied) toast('A ' + TOYS[toyKind].name + ' has been found. Tap it on the right to hold it.');
+    }
+    if (g.cl && typeof g.cl === 'object') {
+      const m = {};
+      for (const k of Object.keys(g.cl).slice(0, 12)) { const v = g.cl[k]; if (Number.isInteger(v) && v >= 1 && v < PLAYER_HEX.length) m[k] = v; }
+      net.colors = m;
     }
     net.lastApplied = true;
     st.pos = pos; st.lever = L.lever0.map((_, r) => (g.lv && g.lv[r] ? 1 : 0));
@@ -975,7 +1716,7 @@
     }
     if (now - net.lastPub > 120) {
       net.lastPub = now;
-      const p = { x: Math.round(pl.x * 100) / 100, z: Math.round(pl.z * 100) / 100, a: Math.round(pl.ang * 100) / 100 };
+      const p = { x: Math.round(pl.x * 100) / 100, z: Math.round(pl.z * 100) / 100, a: Math.round(pl.ang * 100) / 100, s: st.tool === -2 ? 1 : 0 };
       if (net.role === 'guest') p.rd = Array.from(readSigns);
       const js = JSON.stringify(p);
       if (js !== net.lastPos) { net.lastPos = js; say(p); }
@@ -989,22 +1730,27 @@
       live.add(p.peer);
       const tx = Math.max(0, Math.min(L.W - 1, pr.x)), tz = Math.max(0, Math.min(L.H - 1, pr.z));
       let o = net.others.get(p.peer);
-      if (!o) { o = { g: null, x: tx, z: tz, a: 0, walk: 0 }; net.others.set(p.peer, o); }
+      if (!o) { o = { g: null, x: tx, z: tz, a: 0, walk: 0, fxN: pr.fx && Number.isInteger(pr.fx.n) ? pr.fx.n : 0 }; net.others.set(p.peer, o); }
       if (!o.g || o.g.parent !== world) {
-        let h = 0;
-        for (let i = 0; i < p.peer.length; i++) h = (h * 31 + p.peer.charCodeAt(i)) >>> 0;
-        o.g = gardener(PLAYER_HEX[h % PLAYER_HEX.length]); world.add(o.g);
+        o.g = gardener(colorOf(p.peer)); world.add(o.g);
         o.x = tx; o.z = tz;
       }
+      paint(o.g, colorOf(p.peer));
+      setHand(o.g, pr.s === 1 && st.silly ? 'toy' : '');
       const moving = Math.abs(tx - o.x) + Math.abs(tz - o.z) > 0.03, k = Math.min(1, dt * 10);
       o.x += (tx - o.x) * k; o.z += (tz - o.z) * k;
       let d = (Number.isFinite(pr.a) ? pr.a : 0) - o.a;
       while (d > Math.PI) d -= 2 * Math.PI;
       while (d < -Math.PI) d += 2 * Math.PI;
-      o.a += d * k; o.walk += dt * 11;
+      o.a += d * k; o.walk += dt * 9;
       o.g.position.set(o.x, 0, o.z);
-      o.g.userData.inner.rotation.y = o.a;
-      o.g.userData.inner.position.y = moving ? Math.abs(Math.sin(o.walk)) * 0.07 : 0;
+      pose(o.g, o.a, o.walk, moving, dt, now);
+      // A toy they just used. The counter was noted when they first appeared, so nothing replays on joining.
+      const e = pr.fx;
+      if (e && Number.isInteger(e.n) && o.fxN !== e.n) {
+        o.fxN = e.n;
+        if (st.silly) playFx({ g: o.g, x: o.x, z: o.z, a: o.a }, typeof e.v === 'string' ? e.v : '');
+      }
     }
     net.others.forEach((o, key) => { if (!live.has(key)) { if (o.g && o.g.parent) o.g.parent.remove(o.g); net.others.delete(key); } });
     // Statues in someone else's arms float above that gardener.
@@ -1150,7 +1896,8 @@
       L = made;
       store.set('rg.cur', seedId);
       try { if (hashSeed() !== seedId) location.hash = 'garden-' + seedId; } catch (e) { /* hash may be unavailable */ }
-      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, keys: 0, tools: 0, tool: -1, opened: 0, bits: 0 };
+      st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, keys: 0, tools: 0, tool: -1, opened: 0, bits: 0, silly: 0 };
+      pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
       net.lastApplied = false;
       undoStack = []; moves = 0; readSigns = new Set(); won = false;
       pl.x = cellX(L.start); pl.z = cellY(L.start); pl.face = 0; pl.ang = Math.PI;
@@ -1177,7 +1924,8 @@
         '<ul class="rules"><li>Signs hidden on the hedges say where the statues belong.</li>' +
         '<li>Gates bar the way. Find keys for the locked ones, pull levers for the rest.</li>' +
         '<li>A stone tablet 📖 inside each garden says how its statues move.</li>' +
-        (L.tools.length ? '<li>Garden tools lie among the hedges. Walk over one to take it, then tap it on the right to hold it.</li>' : '') + '</ul>', 'Step in');
+        (L.tools.length ? '<li>Garden tools lie among the hedges. Walk over one to take it, then tap it on the right to hold it.</li>' : '') +
+        '<li>Stand by a sign for a moment and it opens by itself.</li></ul>', 'Step in');
     }, 40);
   }
 
@@ -1312,10 +2060,18 @@
     last = now;
     if (!L) return;
     const frozen = !$('dialog').hidden || !$('notes').hidden || !$('veil').hidden;
-    const [vx, vy] = frozen ? [0, 0] : inputVec();
+    let [vx, vy] = frozen ? [0, 0] : inputVec();
+    if (pl.dizzy > 0) {
+      // Tickled: the legs go where they like.
+      pl.dizzy -= dt;
+      const r = Math.sin(now / 170) * 1.3, c = Math.cos(r), sn = Math.sin(r), ox = vx;
+      vx = ox * c - vy * sn; vy = ox * sn + vy * c;
+    }
+    if (pl.slow > 0) pl.slow -= dt;
     if (vx || vy) {
       if (!$('hint').hidden) $('hint').hidden = true;
-      pl.x += vx * 3.5 * dt; pl.z += vy * 3.5 * dt;
+      const speed = pl.slow > 0 ? 1.2 : 3.5;
+      pl.x += vx * speed * dt; pl.z += vy * speed * dt;
       const ax = Math.abs(vx), ay = Math.abs(vy);
       const horiz = pl.face === 1 || pl.face === 3;
       if (ax > ay * (horiz ? 0.8 : 1.25)) pl.face = vx > 0 ? 1 : 3;
@@ -1325,27 +2081,52 @@
       while (d > Math.PI) d -= 2 * Math.PI;
       while (d < -Math.PI) d += 2 * Math.PI;
       pl.ang += d * Math.min(1, dt * 14);
-      pl.walk += dt * 11;
+      pl.walk += dt * 9;
     }
+    if (pl.kx || pl.kz) {
+      // Knocked back by a toy.
+      pl.x += pl.kx * dt; pl.z += pl.kz * dt;
+      const k = Math.pow(0.004, dt);
+      pl.kx *= k; pl.kz *= k;
+      if (Math.abs(pl.kx) + Math.abs(pl.kz) < 0.05) pl.kx = pl.kz = 0;
+    }
+    // Gardeners are solid to each other. Each screen moves only its own gardener, half the overlap.
+    net.others.forEach((o) => {
+      const dx = pl.x - o.x, dz = pl.z - o.z, d = Math.hypot(dx, dz);
+      if (d >= 0.44) return;
+      if (d < 1e-4) { pl.x += 0.02; return; }
+      pl.x += dx / d * (0.44 - d) * 0.5; pl.z += dz / d * (0.44 - d) * 0.5;
+    });
     resolve(); resolve();
-    const key = net.role === 'guest' ? null : L.keyAt[playerCell()];
+    const here = playerCell();
+    const key = net.role === 'guest' ? null : L.keyAt[here];
     if (key && !((st.keys >> key.id) & 1)) {
       st.keys |= 1 << key.id;
       toast('You found the ' + C.KEY_NAMES[key.id] + ' key.');
       refresh();
     }
-    const tool = net.role === 'guest' ? null : L.toolAt[playerCell()];
+    const tool = net.role === 'guest' ? null : L.toolAt[here];
     if (tool && !((st.tools >> tool.id) & 1)) {
       st.tools |= 1 << tool.id;
-      if (st.tool < 0) { st.tool = tool.id; holdTool(); }
+      if (st.tool === -1) { st.tool = tool.id; holdTool(); }
       toast('You found the ' + C.TOOL_NAMES[tool.col] + '.');
       refresh();
     }
+    if (net.role !== 'guest' && here === L.sillyCell && !st.silly) {
+      st.silly = 1;
+      if (st.tool === -1) { st.tool = -2; holdTool(); }
+      toast('You found a ' + TOYS[toyKind].name + '! Tap it on the right to hold it.');
+      refresh();
+    }
+    if (!frozen && !won) watchSigns(dt, !!(vx || vy));
+    paint(playerMesh, myColor());
     playerMesh.position.set(pl.x, 0, pl.z);
-    playerMesh.userData.inner.rotation.y = pl.ang;
-    playerMesh.userData.inner.position.y = (vx || vy) ? Math.abs(Math.sin(pl.walk)) * 0.07 : 0;
+    pose(playerMesh, pl.ang, pl.walk, !!(vx || vy), dt, now);
     if (st.held >= 0) statueMesh[st.held].position.set(pl.x, 1.0, pl.z);
     netFrame(now, dt);
+    stepParts(dt);
+    for (const t of tickers) t(now);
+    if (toyMesh) { toyMesh.userData.inner.rotation.y = now / 500; toyMesh.userData.inner.position.y = 0.45 + Math.sin(now / 380) * 0.07; }
 
     for (let i = anims.length - 1; i >= 0; i--) {
       const a = anims[i];
@@ -1380,9 +2161,10 @@
 
     const a = frozen || won ? null : probe();
     const btn = $('act');
-    const label = !$('dialog').hidden ? $('dialogBtn').textContent : net.pending ? '…' : a ? a.label : st.held >= 0 ? 'Carrying' : '·';
+    const toy = !a && !frozen && !won && st.tool === -2 && st.held < 0;
+    const label = !$('dialog').hidden ? 'OK' : net.pending ? '…' : a ? a.label : st.held >= 0 ? 'Carrying' : toy ? TOYS[toyKind].verb : 'Act';
     if (btn.textContent !== label) btn.textContent = label;
-    btn.classList.toggle('live', !!a || !$('dialog').hidden);
+    btn.classList.toggle('live', !!a || toy || !$('dialog').hidden);
     if (a) {
       ring.visible = true;
       ring.position.set(cellX(a.c), topOf(a.c) + 0.06, cellY(a.c));
@@ -1408,5 +2190,5 @@
   if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { get level() { return L; }, get state() { return st; }, pl, interact, startLevel, probe, selectTool, net, onPeers, hostGame, joinGame, leaveGame };
+  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, selectTool, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam };
 })();

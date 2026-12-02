@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  const T = { VOID: 0, FLOOR: 1, WALL: 2, ROCK: 3, DOOR: 4, PATH: 5, HEDGE: 6 };
+  const T = { VOID: 0, FLOOR: 1, WALL: 2, ROCK: 3, DOOR: 4, PATH: 5, HEDGE: 6, MARVEL: 7 };
   // Work allowance for one build attempt, counted in solver steps (not time, so every device agrees).
   const WORK_CAP = Number((typeof process !== 'undefined' && process.env && process.env.RG_WORK) || 300000);
   const BUST = { bust: true };
@@ -515,6 +515,7 @@
       pond: new Uint8Array(N), moss: new Uint8Array(N), arrow: new Int8Array(N).fill(-1),
       bedAt: new Int8Array(N).fill(-1), toolAt: new Array(N).fill(null), tools: [], toolCols: [],
       rooms: [], statues: [], lever0: [], fixtures: [], clues: [], gates: [], keys: [], gateLevers: 0,
+      marvels: [], sillyCell: -1,
     };
     const names = R.shuffle(PLOT_NAMES);
     const rects = [];
@@ -540,6 +541,18 @@
         doorCell: 0, frontCell: 0, outCell: 0,
       });
       L.lever0.push(0);
+    }
+    // Marvel sites: a solid 3x3 block for a great tree, fountain and the like, with a walk all round it.
+    // A site that finds no room is simply left out.
+    for (let m = 0; m < plan.marvels; m++) {
+      for (let tries = 0; tries < 80; tries++) {
+        const ox = 2 * R.int(1, (W - 5) / 2), oy = 2 * R.int(1, (H - 7) / 2);
+        if (rects.some((q) => ox < q.ox + q.w + 3 && q.ox < ox + 4 && oy < q.oy + q.h + 3 && q.oy < oy + 4)) continue;
+        rects.push({ ox, oy, w: 1, h: 1 });
+        for (let y = oy; y <= oy + 2; y++) for (let x = ox; x <= ox + 2; x++) L.cells[y * W + x] = T.MARVEL;
+        L.marvels.push({ c: (oy + 1) * W + ox + 1 });
+        break;
+      }
     }
     // Carve corridors with a randomised depth-first walk.
     let sx = (W >> 1) | 1, sy = H - 2;
@@ -572,6 +585,12 @@
     for (let y = 2; y < H - 2; y += 2) for (let x = 2; x < W - 2; x += 2) {
       const c = y * W + x;
       if (L.cells[c] === T.HEDGE && [c - W, c + 1, c + W, c - 1].every((q) => L.cells[q] === T.PATH) && R.r() < 0.7) L.cells[c] = T.PATH;
+    }
+    for (const mv of L.marvels) {
+      const cx = mv.c % W, cy = (mv.c / W) | 0;
+      for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) === 2 && L.cells[y * W + x] === T.HEDGE) L.cells[y * W + x] = T.PATH;
+      }
     }
     // One door per plot, onto a corridor node.
     for (const room of L.rooms) {
@@ -921,20 +940,75 @@
     return { ok, pulls: goal, states: queue.length };
   }
 
+  // Splits the corridors into a handful of zones and seals every way between two zones with a hedge,
+  // except the few that get a gate. A shut gate therefore really keeps the gardener out of what lies
+  // behind it. Changes L.cells; returns the gate tiles, or null when the split came out badly.
+  function zoneMaze(R, L) {
+    const W = L.W, H = L.H, N = W * H, STEP = [-W, 1, W, -1];
+    const isNode = (c) => (c % W) % 2 === 1 && ((c / W) | 0) % 2 === 1;
+    const nodes = [];
+    for (let c = 0; c < N; c++) if (L.cells[c] === T.PATH && isNode(c)) nodes.push(c);
+    const next = (c) => STEP.filter((d) => L.cells[c + d] === T.PATH && L.cells[c + 2 * d] === T.PATH).map((d) => c + 2 * d);
+    const K = R.int(4, 6), seeds = [L.start], dist = new Int32Array(N);
+    while (seeds.length < K) {
+      dist.fill(-1);
+      const queue = seeds.slice();
+      for (const c of queue) dist[c] = 0;
+      for (let i = 0; i < queue.length; i++) for (const n of next(queue[i])) if (dist[n] < 0) { dist[n] = dist[queue[i]] + 1; queue.push(n); }
+      const far = queue.slice(-4).filter((c) => dist[c] > 2);
+      if (!far.length) return null;
+      seeds.push(R.pick(far));
+    }
+    const zone = new Int8Array(N).fill(-1), size = new Array(K).fill(0), queue = seeds.slice();
+    seeds.forEach((c, i) => { zone[c] = i; });
+    for (let i = 0; i < queue.length; i++) {
+      size[zone[queue[i]]]++;
+      for (const n of next(queue[i])) if (zone[n] < 0) { zone[n] = zone[queue[i]]; queue.push(n); }
+    }
+    if (size.some((n) => n < 5) || queue.length < nodes.length) return null;
+    // A lawn tile that touches two zones would be a way round the gates.
+    for (let y = 2; y < H - 2; y += 2) for (let x = 2; x < W - 2; x += 2) {
+      const c = y * W + x;
+      if (L.cells[c] !== T.PATH) continue;
+      const zs = [c - W - 1, c - W + 1, c + W - 1, c + W + 1].map((q) => zone[q]).filter((z) => z >= 0);
+      if (zs.some((z) => z !== zs[0])) L.cells[c] = T.HEDGE;
+    }
+    const cross = new Map();
+    for (let c = 0; c < N; c++) {
+      if (L.cells[c] !== T.PATH || isNode(c)) continue;
+      const horiz = (c % W) % 2 === 0, a = zone[horiz ? c - 1 : c - W], b = zone[horiz ? c + 1 : c + W];
+      if (a < 0 || b < 0 || a === b) continue;
+      const key = Math.min(a, b) * 8 + Math.max(a, b);
+      if (!cross.has(key)) cross.set(key, []);
+      cross.get(key).push(c);
+    }
+    // One gate on every link of a random spanning tree of the zones, then a few more for loops.
+    const gates = [], linked = new Set([0]), spare = [];
+    const pairs = R.shuffle(Array.from(cross.keys()));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const key of pairs) {
+        const a = (key / 8) | 0, b = key % 8;
+        if (linked.has(a) === linked.has(b)) continue;
+        linked.add(a); linked.add(b);
+        const list = R.shuffle(cross.get(key));
+        gates.push(list[0]);
+        cross.set(key, list.slice(1));
+        grew = true;
+      }
+    }
+    if (linked.size < K) return null;
+    for (const key of pairs) { const list = cross.get(key); if (list.length) spare.push(R.pick(list)); }
+    for (const c of R.shuffle(spare).slice(0, R.int(1, 2))) gates.push(c);
+    cross.forEach((list) => { for (const c of list) if (!gates.includes(c)) L.cells[c] = T.HEDGE; });
+    L.zone = zone; L.zones = K;
+    return gates;
+  }
+
   function placeMaze(R, L) {
     const W = L.W, H = L.H, N = W * H;
     const isNode = (c) => (c % W) % 2 === 1 && ((c / W) | 0) % 2 === 1;
-    const nodes = [], edges = [], posts = [];
-    for (let c = 0; c < N; c++) {
-      const t = L.cells[c];
-      if (t === T.PATH) { if (isNode(c)) nodes.push(c); else edges.push(c); }
-      else if (t === T.HEDGE) {
-        const x = c % W, y = (c / W) | 0;
-        if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || (x + y) % 2 === 1) {
-          if ([c - W, c + 1, c + W, c - 1].some((q) => q >= 0 && q < N && L.cells[q] === T.PATH && isNode(q))) posts.push(c);
-        }
-      }
-    }
+    const cells0 = L.cells.slice();
     const signCount = L.clues.length, pillarRooms = L.rooms.map((rm, r) => (rm.lever ? r : -1)).filter((r) => r >= 0);
     // Plaque and bell sit on each plot's wall, read from inside.
     const base = [];
@@ -953,20 +1027,28 @@
       if (room.spin) base.push({ type: 'spin', room: r, cell: room.spin.cell });
     }
     function dist(a, b) { return Math.abs(a % W - b % W) + Math.abs(((a / W) | 0) - ((b / W) | 0)); }
-    // A corridor gate only makes sense between two hedges, not out on a lawn.
-    function narrow(c) {
-      const horiz = (c % W) % 2 === 0;
-      const side = horiz ? [c - W, c + W] : [c - 1, c + 1];
-      return side.every((q) => L.cells[q] !== T.PATH);
-    }
 
     for (let attempt = 0; attempt < 120; attempt++) {
+      L.cells.set(cells0);
+      const zoneGates = zoneMaze(R, L);
+      if (!zoneGates) continue;
+      const nodes = [], posts = [];
+      for (let c = 0; c < N; c++) {
+        const t = L.cells[c];
+        if (t === T.PATH) { if (isNode(c)) nodes.push(c); }
+        else if (t === T.HEDGE) {
+          const x = c % W, y = (c / W) | 0;
+          if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || (x + y) % 2 === 1) {
+            if ([c - W, c + 1, c + W, c - 1].some((q) => q >= 0 && q < N && L.cells[q] === T.PATH && isNode(q))) posts.push(c);
+          }
+        }
+      }
       L.fixtures = []; L.fixtureAt.fill(null); L.gates = []; L.gateAt.fill(null); L.keys = []; L.keyAt.fill(null);
       L.tools = []; L.toolAt.fill(null);
       const put = (f) => { f.id = L.fixtures.length; L.fixtures.push(f); L.fixtureAt[f.cell] = f; };
       base.forEach((f) => put(Object.assign({}, f)));
-      // Gates: one on every plot door, the rest scattered over corridor segments.
-      const gateCells = L.rooms.map((rm) => rm.doorCell).concat(R.shuffle(edges.filter((c) => dist(c, L.start) > 2 && narrow(c))).slice(0, R.int(4, 6)));
+      // Gates: one on every plot door, the rest on the only ways between zones.
+      const gateCells = L.rooms.map((rm) => rm.doorCell).concat(zoneGates);
       const nKeys = R.int(1, Math.min(3, gateCells.length - 2));
       const nLev = R.int(1, 2);
       const order = R.shuffle(gateCells.map((_, i) => i));
@@ -1016,11 +1098,15 @@
         L.tools.push(t); L.toolAt[t.c] = t;
       });
       if (L.tools.some((t) => t.c === undefined)) continue;
+      // One silly toy lies somewhere too. It plays no part in the puzzle.
+      const toy = keySpots[nKeys + L.tools.length];
+      L.sillyCell = toy === undefined ? -1 : toy;
       const nav = navSolve(L);
       if (!nav.ok || nav.pulls < 1) continue;
       L.nav = nav;
       return true;
     }
+    L.cells.set(cells0);
     return false;
   }
 
@@ -1054,6 +1140,7 @@
       const few = R2.shuffle(gadgets.map((_, r) => r)).sort((a, b) => Object.keys(gadgets[a]).length - Object.keys(gadgets[b]).length);
       few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([1, 2, 3], [2, 5, 2]); });
     }
+    const marvels = R2.int(1, 2);
     const rooms = [];
     for (let r = 0; r < nRooms; r++) {
       const cnt = R.int(2, 3);
@@ -1095,7 +1182,7 @@
       lang.push('bedcount', 'bedrow', 'bednear', 'onbed');
       for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
     }
-    return { nRooms, rooms, lang, numbers, oracle, tools, minDepth: R.int(5, 8), maxClues: 9 };
+    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, minDepth: R.int(5, 8), maxClues: 9 };
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
@@ -1173,7 +1260,7 @@
         work, depth, ghosts, clues: clues.length, cross: clues.filter((c) => c.cross).length,
         reachable: RD.map((d) => d.arrs.length),
         ambiguous: countSolutions(L, RD, clues, target, 2).V.map((v) => v.length),
-        gates: L.gates.length, keys: L.keys.length, gateLevers: L.gateLevers, pulls: L.nav.pulls, navStates: L.nav.states,
+        gates: L.gates.length, keys: L.keys.length, gateLevers: L.gateLevers, pulls: L.nav.pulls, navStates: L.nav.states, zones: L.zones, marvels: L.marvels.length,
       };
       return L;
     }
