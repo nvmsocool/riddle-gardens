@@ -32,15 +32,27 @@
     position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); left: var(--gutter-l); right: var(--gutter-r);
     display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; pointer-events: none;
   }
-  .tag {
-    background: var(--paper); border-radius: 16px; padding: 8px 14px; min-width: 0;
-    box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35); pointer-events: auto;
+  /* Top-left corner: only progress. One bud per sign: seed (not found), closed bud (clue false), flower (true). */
+  .tag { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-width: 0; pointer-events: none; }
+  #progress, #keys {
+    background: var(--paper); border-radius: 999px; padding: 7px 11px; box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35);
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 62vw;
   }
-  .tag h1 { font: 600 1.05rem/1.15 var(--display); margin: 0; color: var(--moss); }
-  .tag p { margin: 2px 0 0; font-size: 0.8rem; color: var(--ink-soft); }
-  #typeName { font-weight: 700; color: var(--ink); }
-  #keys:empty, #mp:empty { display: none; }
-  #mp { font-weight: 700; color: var(--moss); }
+  #progress:empty, #keys:empty { display: none; }
+  #progress.done { box-shadow: 0 3px 0 rgba(47, 93, 58, 0.35), 0 0 0 3px var(--sun); }
+  .bud { width: 16px; height: 16px; display: block; box-sizing: border-box; transition: transform 0.25s; }
+  .bud.u { border-radius: 50%; border: 2px dashed rgba(51, 64, 44, 0.35); transform: scale(0.6); }
+  .bud.f { border-radius: 50% 50% 50% 0; background: var(--moss); transform: rotate(-45deg) scale(0.62); }
+  .bud.t {
+    background:
+      radial-gradient(circle at 50% 50%, var(--sun) 0 21%, transparent 23%),
+      radial-gradient(circle at 50% 20%, var(--berry) 0 23%, transparent 25%),
+      radial-gradient(circle at 80% 50%, var(--berry) 0 23%, transparent 25%),
+      radial-gradient(circle at 50% 80%, var(--berry) 0 23%, transparent 25%),
+      radial-gradient(circle at 20% 50%, var(--berry) 0 23%, transparent 25%);
+    transform: scale(1.15);
+  }
+  #keys .key { margin-left: 0; width: 13px; height: 13px; }
   #qr { display: block; width: 220px; height: 220px; margin: 4px auto 12px; background: #fff; border-radius: 12px; image-rendering: pixelated; }
   .link { word-break: break-all; user-select: all; -webkit-user-select: all; }
   .mprow { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; }
@@ -124,7 +136,7 @@
     bottom: calc(env(safe-area-inset-bottom, 0px) + 20px); max-width: 520px; margin: 0 auto; overflow-y: auto; -webkit-user-select: text; user-select: text;
   }
   #toast {
-    position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 124px);
+    position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px);
     background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 999px; font-weight: 700; font-size: 0.92rem;
     max-width: calc(100% - 32px); text-align: center; pointer-events: none;
   }
@@ -139,14 +151,10 @@
 
 <div id="hud">
   <div class="tag">
-    <h1 id="levelName">Riddle Gardens</h1>
-    <p><span id="typeName"></span></p>
-    <p id="progress"></p>
-    <p id="keys"></p>
-    <p id="mp"></p>
+    <div id="progress" role="img" aria-label="Progress"></div>
+    <div id="keys"></div>
   </div>
   <div class="tools">
-    <button id="undo" type="button" aria-label="Undo last move" title="Undo">↶</button>
     <button id="book" type="button" aria-label="Open notebook" title="Notebook">📒</button>
   </div>
 </div>

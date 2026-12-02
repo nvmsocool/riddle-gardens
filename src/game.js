@@ -12,7 +12,7 @@
   const hashSeed = () => { const m = /^#garden-(\d{1,7})$/.exec(location.hash); return m ? Number(m[1]) : 0; };
   let blurOn = store.get('rg.blur', true);
 
-  let L = null, st = null, undoStack = [], moves = 0, truths = [], readSigns = new Set(), won = false;
+  let L = null, st = null, roomUndo = [], moves = 0, truths = [], readSigns = new Set(), won = false;
   const pl = { x: 0, z: 0, face: 0, ang: Math.PI, walk: 0, kx: 0, kz: 0, slow: 0, dizzy: 0 };
   // Shared play. role: 'solo', 'host' (this device owns the garden) or 'guest'. See "playing together" below.
   const net = {
@@ -1202,8 +1202,19 @@
 
   // ---------- state ----------
   // st.keys / st.opened / st.bits are bit masks: keys found, key gates unlocked, gate levers pulled.
-  function snap() { return { pos: st.pos.slice(), lever: st.lever.slice(), held: st.held, carry: Object.assign({}, st.carry), keys: st.keys, tools: st.tools, opened: st.opened, bits: st.bits, px: pl.x, pz: pl.z }; }
-  function pushUndo() { undoStack.push(snap()); if (undoStack.length > 300) undoStack.shift(); }
+  // Each garden remembers its own moves, so its bell can take them back one ring at a time.
+  function undoRoom(a) {
+    if (a.t === 'move' || a.t === 'pick') return L.statues[a.s].room;
+    if (a.t === 'winch' || a.t === 'spin' || (a.t === 'lever' && a.f.kind === 'pillar')) return a.f.room;
+    return a.t === 'tool' ? L.roomOf[a.c] : -1;
+  }
+  function pushUndo(a) {
+    const r = undoRoom(a);
+    if (!(r >= 0)) return;
+    const list = roomUndo[r];
+    list.push({ pos: L.rooms[r].slots.map((q) => st.pos[q]), lever: st.lever[r] });
+    if (list.length > 300) list.shift();
+  }
   function syncMeshes() {
     anims.length = 0;
     L.statues.forEach((_, s) => {
@@ -1237,11 +1248,19 @@
     if ($('belt').innerHTML !== bh) $('belt').innerHTML = bh;
     let kh = '';
     for (const k of L.keys) if (((st.keys >> k.id) & 1) && !((st.opened >> k.gate) & 1)) kh += '<i class="key" style="background:' + KEY_CSS[k.id] + '" title="' + C.KEY_NAMES[k.id] + ' key"></i>';
-    $('keys').innerHTML = kh ? 'Keys ' + kh : '';
-    const left = L.clues.length - truths.filter(Boolean).length;
-    $('progress').textContent = readSigns.size < L.clues.length
-      ? readSigns.size + ' of ' + L.clues.length + ' signs found'
-      : left ? left + (left === 1 ? ' clue' : ' clues') + ' still false' : 'All clues true';
+    if ($('keys').innerHTML !== kh) $('keys').innerHTML = kh;
+    // One bud per sign: a bare seed until the sign is found, a closed bud while its clue is false, a flower once true.
+    let ph = '', found = 0, good = 0;
+    L.clues.forEach((_, i) => {
+      const f = L.fixtures.find((x) => x.type === 'sign' && x.clue === i), seen = f && readSigns.has(f.id);
+      if (seen) found++;
+      if (seen && truths[i]) good++;
+      ph += '<i class="bud ' + (!seen ? 'u' : truths[i] ? 't' : 'f') + '"></i>';
+    });
+    const pe = $('progress');
+    if (pe.innerHTML !== ph) pe.innerHTML = ph;
+    pe.classList.toggle('done', good === L.clues.length);
+    pe.setAttribute('aria-label', found + ' of ' + L.clues.length + ' signs found, ' + good + ' true');
     if (!won && st.held < 0 && truths.every(Boolean)) {
       won = true;
       setTimeout(showWin, 650);
@@ -1362,9 +1381,12 @@
         toast(n === 1 ? 'A ' + C.LEVER_NAMES[a.f.lever] + ' gate moves somewhere.' : n + ' ' + C.LEVER_NAMES[a.f.lever] + ' gates move at once.');
       } else if (a.t === 'lever') toast('Stone grinds in the ' + L.rooms[a.f.room].name + ' Garden.');
       else if (a.t === 'tool') toast(a.col ? 'Fresh ' + C.FLOWERS[a.col] + ' spring up.' : 'The bed is bare soil again.');
-      else if (a.t === 'bell') toast('The ' + L.rooms[a.f.room].name + ' Garden is back as you found it.');
+      else if (a.t === 'bell') {
+        if (net.role !== 'guest' && !roomUndo[a.f.room].length) { toast('Nothing to take back. The ' + L.rooms[a.f.room].name + ' Garden is as you found it.'); return; }
+        toast('The bell takes back the last move here.');
+      }
       if (net.role === 'guest') { sendReq({ k: 'act', pc: ctx.pc, f: ctx.face, tl: ctx.tool }); return; }
-      if (a.t !== 'put') pushUndo();
+      pushUndo(a);
       exec(a, ctx, true);
     }
   }
@@ -1400,12 +1422,16 @@
       st.pos = a.res.pos; moves++;
       refresh();
     } else if (a.t === 'bell') {
-      const r = a.f.room, room = L.rooms[r], pc = playerCell();
-      if (st.held >= 0 && L.statues[st.held].room === r) st.held = -1;
-      room.statues.forEach((q) => { delete st.carry[q]; st.pos[q] = L.statues[q].start; });
-      room.beds.forEach((b) => { st.pos[b.slot] = b.start; });
-      st.lever[r] = L.lever0[r];
-      if (mine && (L.roomOf[pc] === r || pc === room.doorCell)) { pl.x = cellX(room.outCell); pl.z = cellY(room.outCell); }
+      const r = a.f.room, room = L.rooms[r], q = roomUndo[r].pop();
+      if (!q) return;
+      st.pos = st.pos.slice(); st.lever = st.lever.slice();
+      room.slots.forEach((slot, i) => {
+        if (q.pos[i] < 0) return;             // carried at the time: leave it where it is now
+        if (slot < L.statues.length) { delete st.carry[slot]; if (st.held === slot) st.held = -1; }
+        st.pos[slot] = q.pos[i];
+      });
+      st.lever[r] = q.lever;
+      unstick();
       syncMeshes();
     }
   }
@@ -1450,17 +1476,6 @@
         m.mesh.position.set(p[0] + (q[0] - p[0]) * f, m.hop ? Math.sin(k * Math.PI) * 0.8 : 0, p[1] + (q[1] - p[1]) * f);
       }
     }, refresh);
-  }
-
-  // `remote` is true when the host undoes on a guest's behalf: the host's own gardener then stays put.
-  function undo(remote) {
-    if (net.role === 'guest') { if (!net.pending && !won) sendReq({ k: 'undo' }); return; }
-    if (won || anims.length || !undoStack.length) return;
-    const q = undoStack.pop();
-    st.pos = q.pos; st.lever = q.lever; st.held = q.held; st.carry = q.carry; st.keys = q.keys; st.tools = q.tools; st.opened = q.opened; st.bits = q.bits;
-    if (remote !== true) { pl.x = q.px; pl.z = q.pz; }
-    unstick();
-    syncMeshes();
   }
 
   // ---------- playing together ----------
@@ -1570,7 +1585,7 @@
   }
   function updateMp() {
     const n = gamePeers().length + 1;
-    $('mp').textContent = net.role === 'host' ? 'Hosting · ' + n + (n === 1 ? ' gardener' : ' gardeners')
+    net.status = net.role === 'host' ? 'Hosting · ' + n + (n === 1 ? ' gardener' : ' gardeners')
       : net.role === 'guest' ? 'Shared garden · ' + n + ' gardeners' : '';
   }
 
@@ -1643,7 +1658,6 @@
     if (changed) { unstick(); refresh(); }
   }
   function handleReq(peer, rq) {
-    if (rq.k === 'undo') { undo(true); return; }
     if (rq.k !== 'act' || !Number.isInteger(rq.pc) || rq.pc < 0 || rq.pc >= L.cells.length || ![0, 1, 2, 3].includes(rq.f)) return;
     const t = L.cells[rq.pc];
     if (t !== T.FLOOR && t !== T.PATH && t !== T.DOOR) return;
@@ -1653,7 +1667,7 @@
     const ctx = { key: peer, pc: rq.pc, face: rq.f, held, tool }, a = probe(ctx);
     if (!a || !CHANGES[a.t]) return;
     if ((a.t === 'winch' || a.t === 'spin' || (a.t === 'lever' && a.f.kind === 'pillar')) && !a.res) return;
-    if (a.t !== 'put') pushUndo();
+    pushUndo(a);
     exec(a, ctx, false);
   }
   // A statue nobody carries any more (its gardener left) goes back onto a free tile of its garden.
@@ -1896,7 +1910,7 @@
     for (const g of room.gadgets) h += '<li><b>' + C.GADGET[g].name + '.</b> ' + C.GADGET[g].rule + '</li>';
     if (L.numbers) h += '<li><b>Numbers.</b> Each statue wears a number. Some signs speak of them.</li>';
     if (L.oracle) h += '<li><b>Crystal 🔮.</b> Ask it how many statues here already stand in their final place.</li>';
-    h += '<li>Statues never leave their garden. Ring the 🔔 on this wall to put the garden back.</li></ul>';
+    h += '<li>Statues never leave their garden. Ring the 🔔 on this wall to take back the last move here. Keep ringing to go all the way back.</li></ul>';
     return h;
   }
   function showDialog(title, html, button) {
@@ -1932,7 +1946,7 @@
     for (const m of L.mechs) h += '<li><b>' + C.MECH[m].material + '.</b> ' + C.MECH[m].rule + '</li>';
     for (const g of L.gadgets) h += '<li><b>' + C.GADGET[g].name + '.</b> ' + C.GADGET[g].rule + '</li>';
     h += '</ul><p class="dim">North is the top of the screen. Statue moves made: ' + moves + '.</p>';
-    h += '<h3>Play together</h3><div class="mprow">';
+    h += '<h3>Play together</h3>' + (net.status ? '<p class="dim">' + net.status + '</p>' : '') + '<div class="mprow">';
     if (!WEB) h += '<p class="dim">To bring a friend in with nothing but a QR code, both of you play on the web: <span class="link">https://nvmsocool.github.io/riddle-gardens/</span></p>';
     if (!net.room && !WEB) h += '<p class="dim">This view cannot reach the live room, so playing together is off here. The page must be opened signed in to Claude, by someone the owner invited by name from the Share menu. A public link does not connect.</p>';
     else if (net.role === 'host') h += '<button class="primary" type="button" data-mp="invite">Show the QR code</button><button class="quiet" type="button" data-mp="leave">Stop sharing this garden</button>';
@@ -1980,14 +1994,12 @@
       st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, keys: 0, tools: 0, tool: -1, opened: 0, bits: 0, silly: 0 };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
       net.lastApplied = false;
-      undoStack = []; moves = 0; readSigns = new Set(); won = false;
+      roomUndo = L.rooms.map(() => []); moves = 0; readSigns = new Set(); won = false;
       pl.x = cellX(L.start); pl.z = cellY(L.start); pl.face = 0; pl.ang = Math.PI;
       buildWorld();
       syncMeshes();
       resize();
       camX = pl.x; camZ = pl.z;
-      $('levelName').textContent = 'Garden #' + seedId;
-      $('typeName').textContent = L.typeName;
       $('veil').hidden = true;
       if (net.role === 'guest') { toast('You joined Garden #' + seedId + '.'); syncFromHost(); return; }
       if (net.joinFailed) {
@@ -2040,7 +2052,6 @@
   };
   view.addEventListener('pointerup', endStick);
   view.addEventListener('pointercancel', endStick);
-  $('undo').addEventListener('click', undo);
   $('belt').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-tool]');
     if (b && L && !won) selectTool(Number(b.dataset.tool));
@@ -2080,7 +2091,6 @@
     if (e.target && e.target.tagName === 'INPUT') return;
     keys[e.key.toLowerCase()] = true;
     if (e.key === ' ' || e.key === 'Enter' || e.key.toLowerCase() === 'e') { e.preventDefault(); if (!e.repeat) interact(); }
-    if (e.key.toLowerCase() === 'z' && !e.repeat) undo();
     if (e.key.startsWith('Arrow')) e.preventDefault();
   });
   window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
