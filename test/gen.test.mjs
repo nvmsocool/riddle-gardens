@@ -43,11 +43,12 @@ function ascii(L) {
 
 for (let n = 1; n <= count; n++) {
   const t0 = performance.now();
-  const L = C.generate(n * 7919);
+  const plots = Number(process.env.PLOTS) || ((n - 1) % 4) + 1;
+  const L = C.generate(n * 7919, plots);
   const ms = performance.now() - t0;
   total += ms; worst = Math.max(worst, ms);
   if (!L) { fails++; console.log('level', n, 'FAILED to generate'); continue; }
-  const again = C.generate(n * 7919);
+  const again = C.generate(n * 7919, plots);
   if (again.fingerprint !== L.fingerprint || again.target.join() !== L.target.join() || again.clues.map((c) => c.text).join() !== L.clues.map((c) => c.text).join()) { fails++; console.log('seed', n * 7919, 'NOT deterministic'); }
   tally[L.fingerprint] = (tally[L.fingerprint] || 0) + 1;
 

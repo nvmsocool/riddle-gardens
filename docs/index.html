@@ -123,6 +123,11 @@
   .quiet { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; border-radius: 14px; background: transparent; border: 2px solid var(--line); font-weight: 700; color: var(--ink-soft); }
 
   .seed { font-family: var(--display); color: var(--moss); font-size: 1.1rem; letter-spacing: 0.04em; }
+  .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 6px; }
+  .setrow > span { font-weight: 700; color: var(--ink-soft); }
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--line); }
+  .seg button { min-width: 44px; min-height: 40px; border-radius: 10px; background: transparent; color: var(--ink-soft); font: 600 1.05rem var(--display); }
+  .seg button[aria-pressed="true"] { background: var(--sun); color: #3d2c06; box-shadow: 0 1px 0 rgba(0,0,0,0.15); }
   .seedrow { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
   .seedrow label { font-weight: 700; color: var(--ink-soft); }
   .seedrow input {
@@ -205,6 +210,12 @@
     <button id="skip" class="quiet" type="button">New random garden</button>
   </div>
   <div id="secSettings">
+    <div class="setrow"><span>Plots per garden</span>
+      <div id="plots" class="seg" role="group" aria-label="Plots per garden">
+        <button type="button" data-plots="1">1</button><button type="button" data-plots="2">2</button><button type="button" data-plots="3">3</button><button type="button" data-plots="4">4</button>
+      </div>
+    </div>
+    <p class="dim">Changing it regrows this seed with that many plots.</p>
     <button id="blur" class="quiet" type="button">Tilt-shift blur: on</button>
   </div>
   <button id="notesClose" class="primary" type="button">Back to the garden</button>
@@ -232,7 +243,8 @@
   const ANIMALS = [
     { e: '🦉', n: 'Owl' }, { e: '🦊', n: 'Fox' }, { e: '🐸', n: 'Frog' }, { e: '🐇', n: 'Hare' },
     { e: '🐻', n: 'Bear' }, { e: '🐢', n: 'Turtle' }, { e: '🐌', n: 'Snail' }, { e: '🦆', n: 'Duck' },
-    { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' },
+    { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' }, { e: '🐿️', n: 'Squirrel' }, { e: '🐭', n: 'Mouse' },
+    { e: '🦡', n: 'Badger' }, { e: '🐞', n: 'Ladybird' },
   ];
   const PLOT_NAMES = ['Rose', 'Fern', 'Willow', 'Clover', 'Maple', 'Ivy', 'Thistle', 'Juniper'];
   const KEY_NAMES = ['red', 'blue', 'green'];
@@ -256,7 +268,7 @@
     bed: { name: 'Flowerbeds', rule: 'Dark soil beds are yours to tend with tools found among the hedges. A watering can grows flowers of its own colour on a bare bed. A hoe clears a bed. You cannot tend a bed while a statue stands on it.' },
   };
   const TOOL_NAMES = ['hoe', 'red watering can', 'blue watering can', 'yellow watering can'];
-  const BED_SLOT = 10;       // flowerbed colours live in the same state array as statue tiles, from this index up
+  const BED_SLOT = 16;       // flowerbed colours live in the same state array as statue tiles, from this index up
   // Clue types. pair: two statues. single: one statue. room: one garden. rooms: two gardens.
   // cross: may link two gardens. xonly: only across gardens. num: needs numbered statues.
   const CLUE_TYPES = {
@@ -725,7 +737,7 @@
   // rectangles dropped onto the lattice first; the maze grows around them.
   function buildWorld(R, plan) {
     const n = plan.rooms.length;
-    const W = n === 3 ? 29 : 25, H = n === 3 ? 23 : 21, N = W * H;
+    const W = plan.W, H = plan.H, N = W * H;
     const L = {
       W, H, cells: new Uint8Array(N).fill(T.HEDGE), roomOf: new Int8Array(N).fill(-1), flower: new Uint8Array(N),
       pillarAt: new Array(N).fill(null), fixtureAt: new Array(N).fill(null),
@@ -1071,7 +1083,7 @@
       const rest = chosen.filter((x) => x !== c);
       if (countSolutions(L, RD, rest, target, 2).count === 1) chosen.splice(chosen.indexOf(c), 1);
     }
-    if (!chosen.some((c) => c.cross) || chosen.length > maxClues) return null;
+    if ((n > 1 && !chosen.some((c) => c.cross)) || chosen.length > maxClues) return null;
     return chosen;
   }
 
@@ -1152,7 +1164,10 @@
       if (goal < 0 && L.rooms.every((rm) => stamp[rm.doorCell] === g) &&
         L.fixtures.every((f) => f.type !== 'lever' || f.kind !== 'pillar' || near(f.cell, g))) goal = s.depth;
       const pulls = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate' && near(f.cell, g));
-      for (const f of pulls) push(s.bits ^ (1 << f.lever), s.opened, s.held, s.seed, s.depth + 1);
+      // After a pull the gardener stands beside the lever, which may now be cut off from where they came in.
+      const next = [];
+      for (const f of pulls) for (const at of [f.cell - W, f.cell + 1, f.cell + W, f.cell - 1]) if (stamp[at] === g) next.push([s.bits ^ (1 << f.lever), at]);
+      for (const [bits, at] of next) push(bits, s.opened, s.held, at, s.depth + 1);
     }
     const ok = goal >= 0 && found.size === need.length && heldAll === (1 << L.keys.length) - 1 && toolsAll === (1 << L.tools.length) - 1;
     return { ok, pulls: goal, states: queue.length };
@@ -1442,8 +1457,11 @@
 
   // ---------- level plan ----------
   // R2 is a second random stream for the tools, so gardens without tools grow as they always did.
-  function levelPlan(R, R2) {
-    const nRooms = R.r() < 0.55 ? 3 : 2;
+  // Map size before growth, by plot count.
+  const BASE_SIZE = { 1: [21, 19], 2: [25, 21], 3: [29, 23], 4: [33, 25] };
+  // Inner plot sizes (odd, so doors and walls line up with the maze grid). Weights favour the middle sizes.
+  const PLOT_SIZES = [[3, 5, 1], [5, 3, 1], [5, 5, 4], [7, 3, 1.5], [3, 7, 1], [7, 5, 3], [5, 7, 3], [7, 7, 3], [9, 5, 2], [5, 9, 1.5], [9, 7, 2], [7, 9, 1.5], [9, 9, 1.5]];
+  function levelPlan(R, R2, nRooms) {
     const mechs = R.shuffle(['slide', 'push', 'leap', 'carry', 'twin']).slice(0, R.int(1, 3));
     if (mechs.length === 1 && mechs[0] === 'carry') mechs.push(R.pick(['slide', 'push', 'leap']));
     const solid = mechs.filter((m) => m !== 'carry');
@@ -1480,9 +1498,8 @@
       let carried = false;
       ms = ms.map((m) => { if (m !== 'carry') return m; if (carried) return R.pick(solid); carried = true; return m; });
       if (!ms.some((m) => m !== 'carry')) ms[0] = R.pick(solid);
-      const size = R.pick([[5, 5], [5, 5], [5, 5], [7, 3]]);
       rooms.push({
-        w: size[0], h: size[1], mechs: ms, animals: animals.slice(ai, ai + cnt), lever: r === leverRoom,
+        mechs: ms, animals: animals.slice(ai, ai + cnt), lever: r === leverRoom,
         gadgets: gadgets[r], nums: R.shuffle([1, 2, 3, 4, 5]).slice(0, cnt), tools,
       });
       ai += cnt;
@@ -1505,6 +1522,14 @@
       else if (tw === 3) rm.mechs[2] = fill();
       if (rm.gadgets.plate) rm.mechs = rm.mechs.map((m) => (m === 'carry' ? fill() : m));
     }
+    // Plot sizes, once the statues are settled. A carried statue can be set down anywhere, and three
+    // statues roam a big plot in too many ways to solve quickly, so those plots stay smaller.
+    for (const rm of rooms) {
+      const most = rm.mechs.includes('carry') ? 25 : rm.mechs.length > 2 ? 35 : 81;
+      const fit = PLOT_SIZES.filter((p) => p[0] * p[1] <= most);
+      const size = R.weighted(fit, fit.map((p) => p[2]));
+      rm.w = size[0]; rm.h = size[1];
+    }
     const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
     const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
@@ -1512,18 +1537,26 @@
       lang.push('bedcount', 'bedrow', 'bednear', 'onbed');
       for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
     }
-    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, minDepth: R.int(5, 8), maxClues: 9 };
+    // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
+    const base = BASE_SIZE[nRooms];
+    let needW = 0, needH = 0;
+    for (const rm of rooms) { needW += rm.w + 5; needH = Math.max(needH, rm.h + 7); }
+    const lo = (b, need) => Math.max(b, Math.min(need, 2 * b));
+    const odd = (v) => v | 1;
+    const minW = lo(base[0], Math.ceil(needW / Math.min(nRooms, 2)) + 4), minH = lo(base[1], needH + (nRooms > 2 ? needH - 4 : 0));
+    const W = odd(R.int(minW, 2 * base[0] - 1)), H = odd(R.int(minH, 2 * base[1] - 1));
+    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: nRooms > 3 ? 12 : 9 };
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
   const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums' };
 
-  function tryBuild(seed) {
+  function tryBuild(seed, plots) {
     work = 0;
-    try { return tryBuild1(seed); } catch (e) { if (e === BUST) return null; throw e; }
+    try { return tryBuild1(seed, plots || 2); } catch (e) { if (e === BUST) return null; throw e; }
   }
-  function tryBuild1(seed) {
-    const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)));
+  function tryBuild1(seed, plots) {
+    const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)), plots);
     const L = buildWorld(R, plan);
     if (!L) return null;
     L.numbers = plan.numbers; L.oracle = plan.oracle; L.toolCols = plan.tools;
@@ -1579,14 +1612,14 @@
       const mechs = Array.from(new Set(L.statues.map((s) => s.mech))).sort();
       const types = Array.from(new Set(clues.map((c) => c.t))).sort();
       const hasLever = L.rooms.some((rm) => rm.lever);
-      const firstCross = clues.find((c) => c.cross).t;
+      const firstCross = (clues.find((c) => c.cross) || { t: '' }).t;
       const gadgets = Object.keys(GADGET).filter((g) => L.rooms.some((rm) => rm.gadgets.includes(g)));
       const extras = (hasLever ? ['Pillars'] : []).concat(gadgets.map((g) => GADGET[g].name));
       L.seed = seed; L.target = target;
       L.solution = picks.map((a, r) => pathTo(RD[r], a.sD));
       L.mechs = mechs; L.gadgets = gadgets;
       L.fingerprint = mechs.join('+') + '|' + types.join(',') + (hasLever ? '|pillars' : '') + (gadgets.length ? '|' + gadgets.join('+') : '') + (L.numbers ? '|num' : '') + (L.toolCols.length ? '|tools' + L.toolCols.join('') : '');
-      L.typeName = mechs.map((m) => MECH_ADJ[m]).join(' & ') + ' ' + TYPE_NOUN[firstCross] + (extras.length ? ' with ' + extras.join(', ') : '');
+      L.typeName = mechs.map((m) => MECH_ADJ[m]).join(' & ') + ' ' + (TYPE_NOUN[firstCross] || 'Riddles') + (extras.length ? ' with ' + extras.join(', ') : '');
       L.stats = {
         work, depth, ghosts, clues: clues.length, cross: clues.filter((c) => c.cross).length,
         reachable: RD.map((d) => d.arrs.length),
@@ -1599,10 +1632,12 @@
   }
 
   // One seed number always grows the same garden, on any device. Rules, layout and clues all come from it.
-  function generate(seedId) {
+  // The player picks how many plots (1-4); seed and plot count together name one garden.
+  function generate(seedId, plots) {
+    plots = Math.max(1, Math.min(4, plots | 0 || 2));
     for (let attempt = 0; attempt < 4000; attempt++) {
-      const L = tryBuild(mix(seedId, 0x5eed, attempt));
-      if (L) { L.id = seedId; return L; }
+      const L = tryBuild(mix(seedId, 0x5eed + plots, attempt), plots);
+      if (L) { L.id = seedId; L.plots = plots; return L; }
     }
     return null;
   }
@@ -1629,7 +1664,12 @@
   };
 
   const randomSeed = () => 1 + Math.floor(Math.random() * 999999);
-  const hashSeed = () => { const m = /^#garden-(\d{1,7})$/.exec(location.hash); return m ? Number(m[1]) : 0; };
+  // A garden link reads #garden-<seed>-<plots>; the plot count is optional and falls back to the setting.
+  const hashMatch = () => /^#garden-(\d{1,7})(?:-([1-4]))?$/.exec(location.hash);
+  const hashSeed = () => { const m = hashMatch(); return m ? Number(m[1]) : 0; };
+  const hashPlots = () => { const m = hashMatch(); return m && m[2] ? Number(m[2]) : 0; };
+  const plotsPref = () => { const v = Number(store.get('rg.plots', 2)); return v >= 1 && v <= 4 ? v : 2; };
+  const plotWord = (n) => n + (n === 1 ? ' plot' : ' plots');
   let blurOn = store.get('rg.blur', true);
 
   let L = null, st = null, roomUndo = [], moves = 0, truths = [], readSigns = new Set(), won = false;
@@ -3424,7 +3464,7 @@
   // --- host side ---
   function publish() {
     const g = {
-      seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
+      seed: L.id, p: L.plots, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
       o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, cu: st.cut, cl: net.colors, ak: net.acks,
     };
     const js = JSON.stringify(g);
@@ -3526,7 +3566,8 @@
     net.hostGone = 0;
     const g = h.presence.g;
     if (!validSeed(g.seed) || !Array.isArray(g.pos) || net.loading) return;
-    if (!L || L.id !== g.seed) { net.loading = true; net.lastSeq = -1; startLevel(g.seed); return; }
+    const gp = g.p >= 1 && g.p <= 4 ? g.p : 2;
+    if (!L || L.id !== g.seed || L.plots !== gp) { net.loading = true; net.lastSeq = -1; startLevel(g.seed, gp); return; }
     if (g.ak && g.ak[net.me] === net.pending) net.pending = 0;
     if (g.q === net.lastSeq) return;
     net.lastSeq = g.q;
@@ -3719,7 +3760,7 @@
       net.autoJoin = '';
       if (net.room) { net.room.close(); net.room = null; net.me = null; }
       net.joinFailed = why;
-      startLevel(store.get('rg.cur', 0) || randomSeed());
+      startLevel(store.get('rg.cur', 0) || randomSeed(), store.get('rg.curp', 0));
     };
     const attempt = (n) => {
       $('veilText').textContent = 'Joining the shared garden…' + (n > 1 ? ' (try ' + n + ' of 3)' : '');
@@ -3989,7 +4030,7 @@
   // opened from the progress buds.
   function showNotes(view) {
     view = view || 'menu';
-    let h = '', title = 'Garden #' + L.id;
+    let h = '', title = 'Garden #' + L.id + ' · ' + plotWord(L.plots);
     if (view === 'signs') {
       title = 'Signs you have found';
       const got = L.fixtures.filter((f) => f.type === 'sign' && readSigns.has(f.id));
@@ -4027,7 +4068,7 @@
       h += '</div>';
     } else if (view === 'garden') {
       title = 'This garden';
-      h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> grows this exact garden for anyone who enters it.</p>';
+      h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> with ' + plotWord(L.plots) + ' grows this exact garden for anyone who enters it.</p>';
     } else if (view === 'dev') {
       title = 'Dev tools';
       h += '<p class="dim">AI gardeners appear where you stand. ' + bots.length + ' in the garden now.</p><div class="mprow">' +
@@ -4042,7 +4083,7 @@
       h += '<div class="menu">' +
         item('mp', 'Play together', net.status || 'Host multiplayer') +
         item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
-        item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
+        item('settings', 'Settings', plotWord(plotsPref()) + ' per garden · tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
         item('dev', 'Dev tools', 'Spawn AI gardeners') + '</div>';
     }
     $('notesBody').innerHTML = h;
@@ -4051,6 +4092,7 @@
     $('notesBack').hidden = view === 'menu' || view === 'signs';
     $('seedInput').value = L.id;
     $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
+    markPlots();
     $('notesTitle').textContent = title;
     $('notes').scrollTop = 0;
     $('notes').hidden = false;
@@ -4060,7 +4102,7 @@
     dialogAction = guest ? null : () => startLevel(randomSeed());
     showDialog('The gardens are in harmony',
       '<p class="clue">Every sign is true. You solved <b>' + L.typeName + '</b> in ' + moves + ' moves.</p>' +
-      '<p class="dim">' + (guest ? 'The host picks the next garden.' : 'Share seed ' + L.id + ' to let someone else try this garden.') + '</p>', guest ? 'Close' : 'New random garden');
+      '<p class="dim">' + (guest ? 'The host picks the next garden.' : 'Share seed ' + L.id + ' with ' + plotWord(L.plots) + ' to let someone else try this garden.') + '</p>', guest ? 'Close' : 'New random garden');
   }
   let toastTimer = 0;
   function toast(msg) {
@@ -4099,18 +4141,20 @@
   }
 
   // ---------- level flow ----------
-  function startLevel(seedId) {
+  function startLevel(seedId, plots) {
+    plots = plots >= 1 && plots <= 4 ? plots : plotsPref();
     $('veil').hidden = false;
-    $('veilText').textContent = 'Growing garden #' + seedId + '…';
+    $('veilText').textContent = 'Growing garden #' + seedId + ' with ' + plotWord(plots) + '…';
     $('dialog').hidden = true; $('notes').hidden = true;
     setTimeout(() => {
-      const made = C.generate(seedId);
+      const made = C.generate(seedId, plots);
       net.loading = false;
       if (!made && net.role === 'guest') leaveGame('That garden would not grow here.');
       if (!made) { $('veilText').textContent = 'Seed ' + seedId + ' would not grow. Tap for another.'; $('veil').onclick = () => { $('veil').onclick = null; startLevel(randomSeed()); }; return; }
       L = made;
-      store.set('rg.cur', seedId);
-      try { if (hashSeed() !== seedId) location.hash = 'garden-' + seedId; } catch (e) { /* hash may be unavailable */ }
+      store.set('rg.cur', seedId); store.set('rg.curp', plots);
+      if (net.role !== 'guest') store.set('rg.plots', plots);
+      try { if (hashSeed() !== seedId || hashPlots() !== plots) location.hash = 'garden-' + seedId + '-' + plots; } catch (e) { /* hash may be unavailable */ }
       items = listItems();
       st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, cut: -1, iloc: items.map((it) => it.home), ihold: {} };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
@@ -4225,14 +4269,29 @@
     if (!v || v > 9999999) { toast('Enter a seed between 1 and 9999999.'); return; }
     $('seedInput').blur();
     if (net.role === 'guest') { toast('Only the host can change the garden.'); return; }
-    if (L && v === L.id) { $('notes').hidden = true; return; }
+    if (L && v === L.id && L.plots === plotsPref()) { $('notes').hidden = true; return; }
     startLevel(v);
   });
   $('blur').addEventListener('click', () => {
     blurOn = !blurOn; store.set('rg.blur', blurOn);
     $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
   });
-  window.addEventListener('hashchange', () => { const h = hashSeed(); if (h && (!L || h !== L.id) && net.role !== 'guest') startLevel(h); });
+  window.addEventListener('hashchange', () => {
+    const h = hashSeed(), p = hashPlots() || plotsPref();
+    if (h && (!L || h !== L.id || p !== L.plots) && net.role !== 'guest') startLevel(h, p);
+  });
+  // Plots per garden: the setting is kept, and the current seed regrows with the new count.
+  function markPlots() {
+    for (const b of document.querySelectorAll('#plots button')) b.setAttribute('aria-pressed', String(Number(b.dataset.plots) === plotsPref()));
+  }
+  $('plots').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-plots]');
+    if (!b) return;
+    if (net.role === 'guest') { toast('Only the host can change the garden.'); return; }
+    const n = Number(b.dataset.plots);
+    store.set('rg.plots', n); markPlots();
+    if (L && L.plots !== n) startLevel(L.id, n);
+  });
   window.addEventListener('keydown', (e) => {
     if (e.target && e.target.tagName === 'INPUT') return;
     keys[e.key.toLowerCase()] = true;
@@ -4417,7 +4476,11 @@
   try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('portrait').catch(() => {}); } catch (e) { /* not supported here */ }
   resize();
   requestAnimationFrame(frame);
-  if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());
+  if (!joinId) {
+    if (hashSeed()) startLevel(hashSeed(), hashPlots());
+    else if (store.get('rg.cur', 0)) startLevel(store.get('rg.cur', 0), store.get('rg.curp', 0));
+    else startLevel(randomSeed());
+  }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
   window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },

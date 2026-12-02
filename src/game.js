@@ -9,7 +9,12 @@
   };
 
   const randomSeed = () => 1 + Math.floor(Math.random() * 999999);
-  const hashSeed = () => { const m = /^#garden-(\d{1,7})$/.exec(location.hash); return m ? Number(m[1]) : 0; };
+  // A garden link reads #garden-<seed>-<plots>; the plot count is optional and falls back to the setting.
+  const hashMatch = () => /^#garden-(\d{1,7})(?:-([1-4]))?$/.exec(location.hash);
+  const hashSeed = () => { const m = hashMatch(); return m ? Number(m[1]) : 0; };
+  const hashPlots = () => { const m = hashMatch(); return m && m[2] ? Number(m[2]) : 0; };
+  const plotsPref = () => { const v = Number(store.get('rg.plots', 2)); return v >= 1 && v <= 4 ? v : 2; };
+  const plotWord = (n) => n + (n === 1 ? ' plot' : ' plots');
   let blurOn = store.get('rg.blur', true);
 
   let L = null, st = null, roomUndo = [], moves = 0, truths = [], readSigns = new Set(), won = false;
@@ -1804,7 +1809,7 @@
   // --- host side ---
   function publish() {
     const g = {
-      seed: L.id, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
+      seed: L.id, p: L.plots, pos: Array.from(st.pos, (v) => (v === undefined ? null : v)), lv: st.lever, il: st.iloc, ih: Object.keys(st.ihold).map((k) => [Number(k), st.ihold[k]]),
       o: st.opened, b: st.bits, r: Array.from(readSigns), m: moves, c: Object.keys(st.carry).map((k) => [Number(k), st.carry[k]]), hh: st.held, cu: st.cut, cl: net.colors, ak: net.acks,
     };
     const js = JSON.stringify(g);
@@ -1906,7 +1911,8 @@
     net.hostGone = 0;
     const g = h.presence.g;
     if (!validSeed(g.seed) || !Array.isArray(g.pos) || net.loading) return;
-    if (!L || L.id !== g.seed) { net.loading = true; net.lastSeq = -1; startLevel(g.seed); return; }
+    const gp = g.p >= 1 && g.p <= 4 ? g.p : 2;
+    if (!L || L.id !== g.seed || L.plots !== gp) { net.loading = true; net.lastSeq = -1; startLevel(g.seed, gp); return; }
     if (g.ak && g.ak[net.me] === net.pending) net.pending = 0;
     if (g.q === net.lastSeq) return;
     net.lastSeq = g.q;
@@ -2099,7 +2105,7 @@
       net.autoJoin = '';
       if (net.room) { net.room.close(); net.room = null; net.me = null; }
       net.joinFailed = why;
-      startLevel(store.get('rg.cur', 0) || randomSeed());
+      startLevel(store.get('rg.cur', 0) || randomSeed(), store.get('rg.curp', 0));
     };
     const attempt = (n) => {
       $('veilText').textContent = 'Joining the shared garden…' + (n > 1 ? ' (try ' + n + ' of 3)' : '');
@@ -2369,7 +2375,7 @@
   // opened from the progress buds.
   function showNotes(view) {
     view = view || 'menu';
-    let h = '', title = 'Garden #' + L.id;
+    let h = '', title = 'Garden #' + L.id + ' · ' + plotWord(L.plots);
     if (view === 'signs') {
       title = 'Signs you have found';
       const got = L.fixtures.filter((f) => f.type === 'sign' && readSigns.has(f.id));
@@ -2407,7 +2413,7 @@
       h += '</div>';
     } else if (view === 'garden') {
       title = 'This garden';
-      h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> grows this exact garden for anyone who enters it.</p>';
+      h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> with ' + plotWord(L.plots) + ' grows this exact garden for anyone who enters it.</p>';
     } else if (view === 'dev') {
       title = 'Dev tools';
       h += '<p class="dim">AI gardeners appear where you stand. ' + bots.length + ' in the garden now.</p><div class="mprow">' +
@@ -2422,7 +2428,7 @@
       h += '<div class="menu">' +
         item('mp', 'Play together', net.status || 'Host multiplayer') +
         item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
-        item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
+        item('settings', 'Settings', plotWord(plotsPref()) + ' per garden · tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
         item('dev', 'Dev tools', 'Spawn AI gardeners') + '</div>';
     }
     $('notesBody').innerHTML = h;
@@ -2431,6 +2437,7 @@
     $('notesBack').hidden = view === 'menu' || view === 'signs';
     $('seedInput').value = L.id;
     $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
+    markPlots();
     $('notesTitle').textContent = title;
     $('notes').scrollTop = 0;
     $('notes').hidden = false;
@@ -2440,7 +2447,7 @@
     dialogAction = guest ? null : () => startLevel(randomSeed());
     showDialog('The gardens are in harmony',
       '<p class="clue">Every sign is true. You solved <b>' + L.typeName + '</b> in ' + moves + ' moves.</p>' +
-      '<p class="dim">' + (guest ? 'The host picks the next garden.' : 'Share seed ' + L.id + ' to let someone else try this garden.') + '</p>', guest ? 'Close' : 'New random garden');
+      '<p class="dim">' + (guest ? 'The host picks the next garden.' : 'Share seed ' + L.id + ' with ' + plotWord(L.plots) + ' to let someone else try this garden.') + '</p>', guest ? 'Close' : 'New random garden');
   }
   let toastTimer = 0;
   function toast(msg) {
@@ -2479,18 +2486,20 @@
   }
 
   // ---------- level flow ----------
-  function startLevel(seedId) {
+  function startLevel(seedId, plots) {
+    plots = plots >= 1 && plots <= 4 ? plots : plotsPref();
     $('veil').hidden = false;
-    $('veilText').textContent = 'Growing garden #' + seedId + '…';
+    $('veilText').textContent = 'Growing garden #' + seedId + ' with ' + plotWord(plots) + '…';
     $('dialog').hidden = true; $('notes').hidden = true;
     setTimeout(() => {
-      const made = C.generate(seedId);
+      const made = C.generate(seedId, plots);
       net.loading = false;
       if (!made && net.role === 'guest') leaveGame('That garden would not grow here.');
       if (!made) { $('veilText').textContent = 'Seed ' + seedId + ' would not grow. Tap for another.'; $('veil').onclick = () => { $('veil').onclick = null; startLevel(randomSeed()); }; return; }
       L = made;
-      store.set('rg.cur', seedId);
-      try { if (hashSeed() !== seedId) location.hash = 'garden-' + seedId; } catch (e) { /* hash may be unavailable */ }
+      store.set('rg.cur', seedId); store.set('rg.curp', plots);
+      if (net.role !== 'guest') store.set('rg.plots', plots);
+      try { if (hashSeed() !== seedId || hashPlots() !== plots) location.hash = 'garden-' + seedId + '-' + plots; } catch (e) { /* hash may be unavailable */ }
       items = listItems();
       st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, cut: -1, iloc: items.map((it) => it.home), ihold: {} };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
@@ -2605,14 +2614,29 @@
     if (!v || v > 9999999) { toast('Enter a seed between 1 and 9999999.'); return; }
     $('seedInput').blur();
     if (net.role === 'guest') { toast('Only the host can change the garden.'); return; }
-    if (L && v === L.id) { $('notes').hidden = true; return; }
+    if (L && v === L.id && L.plots === plotsPref()) { $('notes').hidden = true; return; }
     startLevel(v);
   });
   $('blur').addEventListener('click', () => {
     blurOn = !blurOn; store.set('rg.blur', blurOn);
     $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
   });
-  window.addEventListener('hashchange', () => { const h = hashSeed(); if (h && (!L || h !== L.id) && net.role !== 'guest') startLevel(h); });
+  window.addEventListener('hashchange', () => {
+    const h = hashSeed(), p = hashPlots() || plotsPref();
+    if (h && (!L || h !== L.id || p !== L.plots) && net.role !== 'guest') startLevel(h, p);
+  });
+  // Plots per garden: the setting is kept, and the current seed regrows with the new count.
+  function markPlots() {
+    for (const b of document.querySelectorAll('#plots button')) b.setAttribute('aria-pressed', String(Number(b.dataset.plots) === plotsPref()));
+  }
+  $('plots').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-plots]');
+    if (!b) return;
+    if (net.role === 'guest') { toast('Only the host can change the garden.'); return; }
+    const n = Number(b.dataset.plots);
+    store.set('rg.plots', n); markPlots();
+    if (L && L.plots !== n) startLevel(L.id, n);
+  });
   window.addEventListener('keydown', (e) => {
     if (e.target && e.target.tagName === 'INPUT') return;
     keys[e.key.toLowerCase()] = true;
@@ -2797,7 +2821,11 @@
   try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('portrait').catch(() => {}); } catch (e) { /* not supported here */ }
   resize();
   requestAnimationFrame(frame);
-  if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());
+  if (!joinId) {
+    if (hashSeed()) startLevel(hashSeed(), hashPlots());
+    else if (store.get('rg.cur', 0)) startLevel(store.get('rg.cur', 0), store.get('rg.curp', 0));
+    else startLevel(randomSeed());
+  }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
   window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },

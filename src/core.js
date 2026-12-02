@@ -14,7 +14,8 @@
   const ANIMALS = [
     { e: '🦉', n: 'Owl' }, { e: '🦊', n: 'Fox' }, { e: '🐸', n: 'Frog' }, { e: '🐇', n: 'Hare' },
     { e: '🐻', n: 'Bear' }, { e: '🐢', n: 'Turtle' }, { e: '🐌', n: 'Snail' }, { e: '🦆', n: 'Duck' },
-    { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' },
+    { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' }, { e: '🐿️', n: 'Squirrel' }, { e: '🐭', n: 'Mouse' },
+    { e: '🦡', n: 'Badger' }, { e: '🐞', n: 'Ladybird' },
   ];
   const PLOT_NAMES = ['Rose', 'Fern', 'Willow', 'Clover', 'Maple', 'Ivy', 'Thistle', 'Juniper'];
   const KEY_NAMES = ['red', 'blue', 'green'];
@@ -38,7 +39,7 @@
     bed: { name: 'Flowerbeds', rule: 'Dark soil beds are yours to tend with tools found among the hedges. A watering can grows flowers of its own colour on a bare bed. A hoe clears a bed. You cannot tend a bed while a statue stands on it.' },
   };
   const TOOL_NAMES = ['hoe', 'red watering can', 'blue watering can', 'yellow watering can'];
-  const BED_SLOT = 10;       // flowerbed colours live in the same state array as statue tiles, from this index up
+  const BED_SLOT = 16;       // flowerbed colours live in the same state array as statue tiles, from this index up
   // Clue types. pair: two statues. single: one statue. room: one garden. rooms: two gardens.
   // cross: may link two gardens. xonly: only across gardens. num: needs numbered statues.
   const CLUE_TYPES = {
@@ -507,7 +508,7 @@
   // rectangles dropped onto the lattice first; the maze grows around them.
   function buildWorld(R, plan) {
     const n = plan.rooms.length;
-    const W = n === 3 ? 29 : 25, H = n === 3 ? 23 : 21, N = W * H;
+    const W = plan.W, H = plan.H, N = W * H;
     const L = {
       W, H, cells: new Uint8Array(N).fill(T.HEDGE), roomOf: new Int8Array(N).fill(-1), flower: new Uint8Array(N),
       pillarAt: new Array(N).fill(null), fixtureAt: new Array(N).fill(null),
@@ -853,7 +854,7 @@
       const rest = chosen.filter((x) => x !== c);
       if (countSolutions(L, RD, rest, target, 2).count === 1) chosen.splice(chosen.indexOf(c), 1);
     }
-    if (!chosen.some((c) => c.cross) || chosen.length > maxClues) return null;
+    if ((n > 1 && !chosen.some((c) => c.cross)) || chosen.length > maxClues) return null;
     return chosen;
   }
 
@@ -934,7 +935,10 @@
       if (goal < 0 && L.rooms.every((rm) => stamp[rm.doorCell] === g) &&
         L.fixtures.every((f) => f.type !== 'lever' || f.kind !== 'pillar' || near(f.cell, g))) goal = s.depth;
       const pulls = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate' && near(f.cell, g));
-      for (const f of pulls) push(s.bits ^ (1 << f.lever), s.opened, s.held, s.seed, s.depth + 1);
+      // After a pull the gardener stands beside the lever, which may now be cut off from where they came in.
+      const next = [];
+      for (const f of pulls) for (const at of [f.cell - W, f.cell + 1, f.cell + W, f.cell - 1]) if (stamp[at] === g) next.push([s.bits ^ (1 << f.lever), at]);
+      for (const [bits, at] of next) push(bits, s.opened, s.held, at, s.depth + 1);
     }
     const ok = goal >= 0 && found.size === need.length && heldAll === (1 << L.keys.length) - 1 && toolsAll === (1 << L.tools.length) - 1;
     return { ok, pulls: goal, states: queue.length };
@@ -1224,8 +1228,11 @@
 
   // ---------- level plan ----------
   // R2 is a second random stream for the tools, so gardens without tools grow as they always did.
-  function levelPlan(R, R2) {
-    const nRooms = R.r() < 0.55 ? 3 : 2;
+  // Map size before growth, by plot count.
+  const BASE_SIZE = { 1: [21, 19], 2: [25, 21], 3: [29, 23], 4: [33, 25] };
+  // Inner plot sizes (odd, so doors and walls line up with the maze grid). Weights favour the middle sizes.
+  const PLOT_SIZES = [[3, 5, 1], [5, 3, 1], [5, 5, 4], [7, 3, 1.5], [3, 7, 1], [7, 5, 3], [5, 7, 3], [7, 7, 3], [9, 5, 2], [5, 9, 1.5], [9, 7, 2], [7, 9, 1.5], [9, 9, 1.5]];
+  function levelPlan(R, R2, nRooms) {
     const mechs = R.shuffle(['slide', 'push', 'leap', 'carry', 'twin']).slice(0, R.int(1, 3));
     if (mechs.length === 1 && mechs[0] === 'carry') mechs.push(R.pick(['slide', 'push', 'leap']));
     const solid = mechs.filter((m) => m !== 'carry');
@@ -1262,9 +1269,8 @@
       let carried = false;
       ms = ms.map((m) => { if (m !== 'carry') return m; if (carried) return R.pick(solid); carried = true; return m; });
       if (!ms.some((m) => m !== 'carry')) ms[0] = R.pick(solid);
-      const size = R.pick([[5, 5], [5, 5], [5, 5], [7, 3]]);
       rooms.push({
-        w: size[0], h: size[1], mechs: ms, animals: animals.slice(ai, ai + cnt), lever: r === leverRoom,
+        mechs: ms, animals: animals.slice(ai, ai + cnt), lever: r === leverRoom,
         gadgets: gadgets[r], nums: R.shuffle([1, 2, 3, 4, 5]).slice(0, cnt), tools,
       });
       ai += cnt;
@@ -1287,6 +1293,14 @@
       else if (tw === 3) rm.mechs[2] = fill();
       if (rm.gadgets.plate) rm.mechs = rm.mechs.map((m) => (m === 'carry' ? fill() : m));
     }
+    // Plot sizes, once the statues are settled. A carried statue can be set down anywhere, and three
+    // statues roam a big plot in too many ways to solve quickly, so those plots stay smaller.
+    for (const rm of rooms) {
+      const most = rm.mechs.includes('carry') ? 25 : rm.mechs.length > 2 ? 35 : 81;
+      const fit = PLOT_SIZES.filter((p) => p[0] * p[1] <= most);
+      const size = R.weighted(fit, fit.map((p) => p[2]));
+      rm.w = size[0]; rm.h = size[1];
+    }
     const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
     const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
@@ -1294,18 +1308,26 @@
       lang.push('bedcount', 'bedrow', 'bednear', 'onbed');
       for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
     }
-    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, minDepth: R.int(5, 8), maxClues: 9 };
+    // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
+    const base = BASE_SIZE[nRooms];
+    let needW = 0, needH = 0;
+    for (const rm of rooms) { needW += rm.w + 5; needH = Math.max(needH, rm.h + 7); }
+    const lo = (b, need) => Math.max(b, Math.min(need, 2 * b));
+    const odd = (v) => v | 1;
+    const minW = lo(base[0], Math.ceil(needW / Math.min(nRooms, 2)) + 4), minH = lo(base[1], needH + (nRooms > 2 ? needH - 4 : 0));
+    const W = odd(R.int(minW, 2 * base[0] - 1)), H = odd(R.int(minH, 2 * base[1] - 1));
+    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: nRooms > 3 ? 12 : 9 };
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
   const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums' };
 
-  function tryBuild(seed) {
+  function tryBuild(seed, plots) {
     work = 0;
-    try { return tryBuild1(seed); } catch (e) { if (e === BUST) return null; throw e; }
+    try { return tryBuild1(seed, plots || 2); } catch (e) { if (e === BUST) return null; throw e; }
   }
-  function tryBuild1(seed) {
-    const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)));
+  function tryBuild1(seed, plots) {
+    const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)), plots);
     const L = buildWorld(R, plan);
     if (!L) return null;
     L.numbers = plan.numbers; L.oracle = plan.oracle; L.toolCols = plan.tools;
@@ -1361,14 +1383,14 @@
       const mechs = Array.from(new Set(L.statues.map((s) => s.mech))).sort();
       const types = Array.from(new Set(clues.map((c) => c.t))).sort();
       const hasLever = L.rooms.some((rm) => rm.lever);
-      const firstCross = clues.find((c) => c.cross).t;
+      const firstCross = (clues.find((c) => c.cross) || { t: '' }).t;
       const gadgets = Object.keys(GADGET).filter((g) => L.rooms.some((rm) => rm.gadgets.includes(g)));
       const extras = (hasLever ? ['Pillars'] : []).concat(gadgets.map((g) => GADGET[g].name));
       L.seed = seed; L.target = target;
       L.solution = picks.map((a, r) => pathTo(RD[r], a.sD));
       L.mechs = mechs; L.gadgets = gadgets;
       L.fingerprint = mechs.join('+') + '|' + types.join(',') + (hasLever ? '|pillars' : '') + (gadgets.length ? '|' + gadgets.join('+') : '') + (L.numbers ? '|num' : '') + (L.toolCols.length ? '|tools' + L.toolCols.join('') : '');
-      L.typeName = mechs.map((m) => MECH_ADJ[m]).join(' & ') + ' ' + TYPE_NOUN[firstCross] + (extras.length ? ' with ' + extras.join(', ') : '');
+      L.typeName = mechs.map((m) => MECH_ADJ[m]).join(' & ') + ' ' + (TYPE_NOUN[firstCross] || 'Riddles') + (extras.length ? ' with ' + extras.join(', ') : '');
       L.stats = {
         work, depth, ghosts, clues: clues.length, cross: clues.filter((c) => c.cross).length,
         reachable: RD.map((d) => d.arrs.length),
@@ -1381,10 +1403,12 @@
   }
 
   // One seed number always grows the same garden, on any device. Rules, layout and clues all come from it.
-  function generate(seedId) {
+  // The player picks how many plots (1-4); seed and plot count together name one garden.
+  function generate(seedId, plots) {
+    plots = Math.max(1, Math.min(4, plots | 0 || 2));
     for (let attempt = 0; attempt < 4000; attempt++) {
-      const L = tryBuild(mix(seedId, 0x5eed, attempt));
-      if (L) { L.id = seedId; return L; }
+      const L = tryBuild(mix(seedId, 0x5eed + plots, attempt), plots);
+      if (L) { L.id = seedId; L.plots = plots; return L; }
     }
     return null;
   }

@@ -123,6 +123,11 @@
   .quiet { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; border-radius: 14px; background: transparent; border: 2px solid var(--line); font-weight: 700; color: var(--ink-soft); }
 
   .seed { font-family: var(--display); color: var(--moss); font-size: 1.1rem; letter-spacing: 0.04em; }
+  .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 6px; }
+  .setrow > span { font-weight: 700; color: var(--ink-soft); }
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--line); }
+  .seg button { min-width: 44px; min-height: 40px; border-radius: 10px; background: transparent; color: var(--ink-soft); font: 600 1.05rem var(--display); }
+  .seg button[aria-pressed="true"] { background: var(--sun); color: #3d2c06; box-shadow: 0 1px 0 rgba(0,0,0,0.15); }
   .seedrow { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
   .seedrow label { font-weight: 700; color: var(--ink-soft); }
   .seedrow input {
@@ -205,6 +210,12 @@
     <button id="skip" class="quiet" type="button">New random garden</button>
   </div>
   <div id="secSettings">
+    <div class="setrow"><span>Plots per garden</span>
+      <div id="plots" class="seg" role="group" aria-label="Plots per garden">
+        <button type="button" data-plots="1">1</button><button type="button" data-plots="2">2</button><button type="button" data-plots="3">3</button><button type="button" data-plots="4">4</button>
+      </div>
+    </div>
+    <p class="dim">Changing it regrows this seed with that many plots.</p>
     <button id="blur" class="quiet" type="button">Tilt-shift blur: on</button>
   </div>
   <button id="notesClose" class="primary" type="button">Back to the garden</button>
