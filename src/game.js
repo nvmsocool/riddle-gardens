@@ -72,12 +72,49 @@
   // Toon shading: light falls in a few flat steps. opts.tex names one of the theme's textures.
   const gradMap = new THREE.DataTexture(new Uint8Array([128, 178, 226, 255]), 4, 1, THREE.LuminanceFormat);
   gradMap.minFilter = gradMap.magFilter = THREE.NearestFilter; gradMap.needsUpdate = true;
+  // The breeze. Every swaying material reads the same clock and direction, so the whole garden
+  // leans together and gusts roll across it downwind. opts.sway is how far a plant bends per unit
+  // of height; opts.water makes a textured surface ripple.
+  const wind = { time: { value: 0 }, dir: { value: new THREE.Vector2(1, 0) } };
   function mat(color, opts) {
     const key = color + JSON.stringify(opts || {});
     if (matCache[key]) return matCache[key];
     const o = Object.assign({ color, gradientMap: gradMap }, opts || {});
+    const sway = o.sway || 0, water = !!o.water;
+    delete o.sway; delete o.water;
     if (o.tex) { o.map = themeTex[o.tex]; delete o.tex; }
-    return (matCache[key] = new THREE.MeshToonMaterial(o));
+    const m = new THREE.MeshToonMaterial(o);
+    if (sway || water) {
+      m.onBeforeCompile = (sh) => {
+        sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir;
+        if (sway) {
+          sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', [
+            'vec4 rgW = vec4( transformed, 1.0 );',
+            '#ifdef USE_INSTANCING',
+            '  rgW = instanceMatrix * rgW;',
+            '#endif',
+            'rgW = modelMatrix * rgW;',
+            'float rgAlong = dot( rgW.xz, uWind );',
+            'float rgP = uTime * 1.7 - rgAlong * 0.9;',
+            'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
+            'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + rgW.x * 1.7 + rgW.z * 1.3 ) * 0.35 + 0.6;',
+            'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * max( rgW.y, 0.0 );',
+            'vec4 mvPosition = viewMatrix * rgW;',
+            'gl_Position = projectionMatrix * mvPosition;'].join('\n'));
+        }
+        if (water) {
+          sh.fragmentShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.fragmentShader.replace('#include <map_fragment>', [
+            '#ifdef USE_MAP',
+            '  vec4 rgA = texture2D( map, vUv + uWind * uTime * 0.05 + vec2( 0.0, sin( uTime * 0.7 + vUv.x * 9.0 ) * 0.012 ) );',
+            '  vec4 rgB = texture2D( map, vUv * 1.37 - uWind.yx * uTime * 0.035 + vec2( sin( uTime * 0.9 + vUv.y * 7.0 ) * 0.012, 0.3 ) );',
+            '  float rgR = rgA.r * rgB.r;',
+            '  diffuseColor.rgb *= 0.74 + 0.5 * rgR * rgR * rgR * rgR + 0.05 * sin( uTime * 1.3 + ( vUv.x + vUv.y ) * 6.0 );',
+            '#endif'].join('\n'));
+        }
+      };
+      m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '');
+    }
+    return (matCache[key] = m);
   }
   function emojiTex(ch) {
     if (texCache[ch]) return texCache[ch];
@@ -128,16 +165,18 @@
 
   // Static scenery is drawn as instanced batches: one draw call per shape and colour.
   let batches = null;
+  const WATER = { tex: 'water', water: true };
+  const BUSH = 0.05, BLOOM = 0.28;      // how far woody plants and small flowers bend per unit of height
   function inst(key, geo, material, x, y, z, sx, sy, sz, ry) {
     let b = batches.get(key);
     if (!b) { b = { geo, material, items: [] }; batches.set(key, b); }
     b.items.push(x, y, z, sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz, ry || 0);
   }
   function sbox(w, h, d, color, x, y, z, tex) {
-    inst('b' + [w, h, d, color, tex].join(), () => new THREE.BoxGeometry(w, h, d), () => mat(color, tex ? { tex } : undefined), x, y, z);
+    inst('b' + [w, h, d, color, tex].join(), () => new THREE.BoxGeometry(w, h, d), () => mat(color, tex === 'water' ? WATER : tex ? { tex } : undefined), x, y, z);
   }
-  function sball(r, color, x, y, z, sy) {
-    inst('s' + r + ',' + color, () => new THREE.SphereGeometry(r, 8, 6), () => mat(color), x, y, z, 1, sy || 1, 1);
+  function sball(r, color, x, y, z, sy, sway) {
+    inst('s' + [r, color, sway].join(), () => new THREE.SphereGeometry(r, 8, 6), () => mat(color, sway ? { sway } : undefined), x, y, z, 1, sy || 1, 1);
   }
   function flushBatches() {
     const dummy = new THREE.Object3D();
@@ -303,8 +342,8 @@
       const g = new THREE.Group(), hex = FLOWER_HEX[col];
       for (let i = 0; i < 9; i++) {
         const fx = (R.r() - 0.5) * 0.72, fz = (R.r() - 0.5) * 0.72;
-        g.add(box(0.03, 0.14, 0.03, 0x3f7d4a, fx, 0.1, fz));
-        const m = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), mat(hex));
+        g.add(box(0.03, 0.14, 0.03, 0x3f7d4a, fx, 0.1, fz, FLOWERY));
+        const m = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), mat(hex, FLOWERY));
         m.position.set(fx, 0.2, fz); g.add(m);
       }
       g.position.set(x, 0, y); g.visible = false;
@@ -581,6 +620,8 @@
       ground: { tufts: R.int(5, 14), kind: R.r(), patches: R.int(2, 5) },
       pave: { n: R.int(1, 4), gap: f(2, 6), round: f(0, 1), bond: R.r() < 0.5 ? 0.5 : f(0, 0.5), jit: f(0, 0.2) },
       brick: { rows: R.int(2, 4), bond: f(0.25, 0.5) },
+      wind: f(0, Math.PI * 2), breeze: f(0.75, 1.3),
+      drift: { n: R.int(26, 54), leaf: R.r(), size: f(0.06, 0.1), speed: f(0.7, 1.3), tint: R.int(0, 2) },
       forest: { tiers: R.int(1, 3), round: R.r(), trunk: f(0.3, 0.8), size: f(0.8, 1.2), bloom: R.r() < 0.25 },
     };
   }
@@ -589,6 +630,42 @@
     hemi.color.setHex(th.sky); hemi.groundColor.setHex(shade(th.grass, 0.8)); hemi.intensity = th.hemiI;
     sun.color.setHex(th.sun); sun.intensity = th.sunI; sun.position.set(th.sunDir[0], th.sunDir[1], th.sunDir[2]);
     document.documentElement.style.setProperty('--meadow', cssHex(th.outer));
+    wind.dir.value.set(Math.cos(th.wind) * th.breeze, Math.sin(th.wind) * th.breeze);
+  }
+
+  // Seeds and leaves riding the breeze. They live in a box that follows the camera and wrap round it.
+  let drift = null;
+  function buildDrift() {
+    if (drift) drift.mesh.material.dispose();
+    const d = th.drift, n = d.n, items = [];
+    const mesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.5, 6), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }), n);
+    const leafCols = [th.leaf, th.hedgeLight, th.acc[d.tint]], c = new THREE.Color();
+    for (let i = 0; i < n; i++) {
+      const leaf = Math.random() < d.leaf;
+      items.push({ x: rnd(-14, 14), y: rnd(0.4, 2.6), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: rnd(0.7, 1.3) * d.speed, leaf, size: d.size * rnd(0.7, 1.3) * (leaf ? 1.5 : 1) });
+      mesh.setColorAt(i, c.setHex(leaf ? leafCols[i % 3] : 0xfffbea));
+    }
+    mesh.frustumCulled = false; mesh.renderOrder = 3;
+    world.add(mesh);
+    drift = { mesh, items, dummy: new THREE.Object3D() };
+  }
+  function stepDrift(dt, now) {
+    if (!drift) return;
+    const wx = wind.dir.value.x, wz = wind.dir.value.y, t = now / 1000, o = drift.dummy;
+    drift.items.forEach((p, i) => {
+      const gust = 0.6 + 0.5 * Math.sin(t * 0.45 - ((camX + p.x) * wx + (camZ + p.z) * wz) * 0.22);
+      p.x += wx * p.sp * gust * 1.6 * dt + Math.sin(t * 1.1 + p.ph) * 0.25 * dt;
+      p.z += wz * p.sp * gust * 1.6 * dt + Math.cos(t * 0.9 + p.ph) * 0.25 * dt;
+      p.y += Math.sin(t * 0.8 + p.ph * 2) * 0.18 * dt - (p.leaf ? 0.05 * dt : 0);
+      if (p.x > 14) p.x -= 28; else if (p.x < -14) p.x += 28;
+      if (p.z > 9) p.z -= 22; else if (p.z < -13) p.z += 22;
+      if (p.y < 0.3) p.y = 2.6; else if (p.y > 2.8) p.y = 0.4;
+      o.position.set(camX + p.x, p.y, camZ + p.z);
+      if (p.leaf) { o.rotation.set(t * 1.7 * p.sp + p.ph, t * 1.1 + p.ph, p.ph); o.scale.set(p.size, p.size * 0.55, p.size); }
+      else { o.rotation.set(-0.9, 0, t * 0.6 + p.ph); o.scale.setScalar(p.size * (0.85 + 0.15 * Math.sin(t * 3 + p.ph))); }
+      o.updateMatrix(); drift.mesh.setMatrixAt(i, o.matrix);
+    });
+    drift.mesh.instanceMatrix.needsUpdate = true;
   }
 
   // Toon surface textures, drawn in greys and tinted by each material's colour. All of them tile.
@@ -769,31 +846,31 @@
   const cyl = (rt, rb, h, color, x, y, z, seg, opts) => mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 14), mat(color, opts), x, y, z);
   const ball = (r, color, x, y, z, sy, opts) => { const m = mesh(new THREE.SphereGeometry(r, 12, 9), mat(color, opts), x, y, z); if (sy) m.scale.y = sy; return m; };
   const cone = (r, h, color, x, y, z, seg) => mesh(new THREE.ConeGeometry(r, h, seg || 12), mat(color), x, y, z);
-  const HEDGY = { tex: 'hedge' };
+  const HEDGY = { tex: 'hedge', sway: BUSH }, WOODY = { sway: BUSH }, REEDY = { sway: 0.2 }, FLOWERY = { sway: BLOOM };
   const BIG = {
     tree(g, R, f) {
       const h = f(1.0, 1.8), tr = f(0.2, 0.32), col = R.r() < 0.4 ? th.acc[R.int(0, 2)] : th.leaf, n = R.int(4, 7), cr = f(0.6, 0.85);
-      g.add(cyl(tr * 0.8, tr * 1.35, h, th.wood, 0, h / 2, 0, 9));
+      g.add(cyl(tr * 0.8, tr * 1.35, h, th.wood, 0, h / 2, 0, 9, WOODY));
       for (let i = 0; i < n; i++) {
         const a = i * 2.4 + f(0, 1), rr = i ? f(0.35, 0.7) : 0;
         g.add(ball(cr * (i ? f(0.65, 0.95) : 1.1), i % 2 ? shade(col, 0.9) : col, Math.cos(a) * rr, h + (i ? f(0, 0.45) : 0.5), Math.sin(a) * rr, f(0.75, 1), HEDGY));
       }
       if (R.r() < 0.55) {
         const fc = th.acc[R.int(0, 2)];
-        for (let i = 0; i < 10; i++) { const a = f(0, 6.3), e = f(0.1, 1.2); g.add(ball(0.08, fc, Math.cos(a) * Math.cos(e) * cr * 1.3, h + 0.45 + Math.sin(e) * cr * 0.95, Math.sin(a) * Math.cos(e) * cr * 1.3)); }
+        for (let i = 0; i < 10; i++) { const a = f(0, 6.3), e = f(0.1, 1.2); g.add(ball(0.08, fc, Math.cos(a) * Math.cos(e) * cr * 1.3, h + 0.45 + Math.sin(e) * cr * 0.95, Math.sin(a) * Math.cos(e) * cr * 1.3, 1, WOODY)); }
       }
       return [1.7, 0.4];
     },
     fountain(g, R, f) {
       const tiers = R.int(1, 3);
       g.add(cyl(1.28, 1.34, 0.32, th.wall, 0, 0.16, 0, 20, { tex: 'wall' }));
-      g.add(cyl(1.12, 1.12, 0.04, th.water, 0, 0.31, 0, 20, { tex: 'water' }));
+      g.add(cyl(1.12, 1.12, 0.04, th.water, 0, 0.31, 0, 20, WATER));
       let y = 0.3, r = f(0.45, 0.6);
       for (let t = 0; t < tiers; t++) {
         const ch = f(0.3, 0.5);
         g.add(cyl(0.1, 0.14, ch, th.stone, 0, y + ch / 2, 0, 8)); y += ch;
         g.add(cyl(r, r * 0.5, 0.12, th.wall, 0, y + 0.06, 0, 14));
-        g.add(cyl(r * 0.85, r * 0.85, 0.03, th.water, 0, y + 0.115, 0, 14)); y += 0.12; r *= 0.62;
+        g.add(cyl(r * 0.85, r * 0.85, 0.03, th.water, 0, y + 0.115, 0, 14, WATER)); y += 0.12; r *= 0.62;
       }
       g.add(ball(0.11, th.acc[R.int(0, 2)], 0, y + 0.1, 0));
       const drops = [], top = y + 0.15, water = shade(th.water, 1.25);
@@ -803,19 +880,23 @@
     },
     pond(g, R, f) {
       const sx = f(0.85, 1), sz = f(0.85, 1), n = R.int(9, 14), bloom = th.acc[R.int(0, 2)];
-      const w = cyl(1.3, 1.3, 0.05, th.water, 0, 0.03, 0, 22, { tex: 'water' }); w.scale.set(sx, 1, sz); g.add(w);
+      const w = cyl(1.3, 1.3, 0.05, th.water, 0, 0.03, 0, 22, WATER); w.scale.set(sx, 1, sz); g.add(w);
       for (let i = 0; i < n; i++) {
         const a = i / n * 6.283 + f(-0.1, 0.1), s = mesh(new THREE.DodecahedronGeometry(f(0.14, 0.24), 0), mat(th.stone), Math.cos(a) * 1.3 * sx, 0.08, Math.sin(a) * 1.3 * sz);
         s.rotation.y = f(0, 3); g.add(s);
       }
       for (let i = R.int(3, 6); i > 0; i--) {
         const a = f(0, 6.3), r = f(0.1, 0.9), x = Math.cos(a) * r * sx, z = Math.sin(a) * r * sz;
-        g.add(cyl(0.16, 0.16, 0.02, th.leaf, x, 0.065, z, 8));
-        if (R.r() < 0.5) g.add(ball(0.07, bloom, x, 0.11, z));
+        const pad = new THREE.Group(), ph = f(0, 6.3);
+        pad.position.set(x, 0, z);
+        pad.add(cyl(0.16, 0.16, 0.02, th.leaf, 0, 0.065, 0, 8));
+        if (R.r() < 0.5) pad.add(ball(0.07, bloom, 0, 0.11, 0));
+        g.add(pad);
+        tickers.push((now) => { pad.position.y = Math.sin(now / 700 + ph) * 0.012; pad.rotation.y = Math.sin(now / 1900 + ph) * 0.3; });
       }
       for (let i = R.int(3, 7); i > 0; i--) {
         const a = f(0, 6.3), x = Math.cos(a) * 1.1 * sx, z = Math.sin(a) * 1.1 * sz, h = f(0.4, 0.8);
-        g.add(box(0.04, h, 0.04, th.leaf, x, h / 2, z)); g.add(box(0.07, 0.16, 0.07, th.wood, x, h, z));
+        g.add(box(0.04, h, 0.04, th.leaf, x, h / 2, z, REEDY)); g.add(box(0.07, 0.16, 0.07, th.wood, x, h, z, REEDY));
       }
       const duck = sprite('🦆', 0.5); g.add(duck);
       tickers.push((now) => { const a = now / 2600; duck.position.set(Math.cos(a) * 0.6 * sx, 0.3, Math.sin(a) * 0.6 * sz); });
@@ -829,7 +910,7 @@
         const qi = i < Q ? i : Q * 2 - 1 - i, qj = j < Q ? j : Q * 2 - 1 - j, k = pat[Math.min(qi, qj) * Q + Math.max(qi, qj)];
         const x = (i - Q + 0.5) * s, z = (j - Q + 0.5) * s;
         if (k === 0) g.add(box(s * 0.92, 0.26, s * 0.92, cols[0], x, 0.18, z, HEDGY));
-        else g.add(ball(s * 0.4, cols[k], x, 0.2, z, 0.7));
+        else g.add(ball(s * 0.4, cols[k], x, 0.2, z, 0.7, FLOWERY));
       }
       for (const [x, z, w, d] of [[0, -1.4, 2.9, 0.14], [0, 1.4, 2.9, 0.14], [-1.4, 0, 0.14, 2.9], [1.4, 0, 0.14, 2.9]]) g.add(box(w, 0.24, d, th.hedge, x, 0.17, z, HEDGY));
       g.add(cyl(0.14, 0.2, 0.5, th.wall, 0, 0.3, 0, 8)); g.add(ball(0.2, th.acc[R.int(0, 2)], 0, 0.68, 0));
@@ -878,7 +959,7 @@
         if (k === 0) { g.add(ball(s, th.hedge, 0, y + s * 0.9, 0, 1, HEDGY)); y += s * 1.7; }
         else if (k === 1) { g.add(mesh(new THREE.ConeGeometry(s, s * 2, 10), mat(th.hedge, HEDGY), 0, y + s, 0)); y += s * 1.6; }
         else { const b = box(s * 1.5, s * 1.5, s * 1.5, th.hedge, 0, y + s * 0.75, 0, HEDGY); b.rotation.y = f(0, 1.5); g.add(b); y += s * 1.5; }
-        if (t < tiers - 1) { g.add(cyl(0.06, 0.06, 0.2, th.wood, 0, y + 0.04, 0, 6)); y += 0.1; }
+        if (t < tiers - 1) { g.add(cyl(0.06, 0.06, 0.2, th.wood, 0, y + 0.04, 0, 6, WOODY)); y += 0.1; }
         s *= f(0.6, 0.75);
       }
       for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.add(cyl(0.2, 0.15, 0.2, pot, x, 0.1, z, 8)); g.add(ball(0.28, th.hedgeLight, x, 0.42, z, 1, HEDGY)); }
@@ -887,12 +968,12 @@
     well(g, R, f) {
       const bloom = th.acc[R.int(0, 2)];
       g.add(cyl(0.75, 0.8, 0.6, th.wall, 0, 0.3, 0, 12, { tex: 'wall' }));
-      g.add(cyl(0.6, 0.6, 0.02, shade(th.water, 0.55), 0, 0.56, 0, 12));
+      g.add(cyl(0.6, 0.6, 0.02, shade(th.water, 0.55), 0, 0.56, 0, 12, WATER));
       for (const sx of [-1, 1]) g.add(box(0.1, 1.5, 0.1, th.wood, sx * 0.72, 0.75, 0));
       g.add(box(1.6, 0.08, 0.08, th.wood, 0, 1.3, 0));
       const roof = cone(1.15, f(0.5, 0.8), th.acc[R.int(0, 2)], 0, 1.8, 0, 4); roof.rotation.y = Math.PI / 4; g.add(roof);
       g.add(box(0.03, 0.5, 0.03, 0xd8cba8, 0.1, 1.05, 0)); g.add(cyl(0.13, 0.1, 0.2, th.wood, 0.1, 0.75, 0, 8));
-      for (let i = 0; i < 8; i++) { const a = f(0, 6.3), d = f(0.95, 1.3); g.add(ball(0.08, bloom, Math.cos(a) * d, 0.1, Math.sin(a) * d)); }
+      for (let i = 0; i < 8; i++) { const a = f(0, 6.3), d = f(0.95, 1.3); g.add(ball(0.08, bloom, Math.cos(a) * d, 0.1, Math.sin(a) * d, 1, FLOWERY)); }
       return [1.3, 0.3];
     },
   };
@@ -901,7 +982,7 @@
     sundial(g, R, f) {
       g.add(cyl(0.12, 0.2, 0.5, th.wall, 0, 0.3, 0, 8)); g.add(cyl(0.36, 0.2, 0.1, th.wall, 0, 0.6, 0, 12));
       if (R.r() < 0.5) {
-        g.add(cyl(0.3, 0.3, 0.02, th.water, 0, 0.655, 0, 12));
+        g.add(cyl(0.3, 0.3, 0.02, th.water, 0, 0.655, 0, 12, WATER));
         const b = sprite('🐦', 0.36); g.add(b);
         tickers.push((now) => { b.position.y = 0.92 + Math.abs(Math.sin(now / 300)) * 0.06; });
       } else { const gn = box(0.03, 0.22, 0.3, th.acc[0], 0, 0.76, 0); gn.rotation.x = 0.5; g.add(gn); }
@@ -1005,7 +1086,7 @@
           const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.3, depthWrite: false }));
           patch.rotation.x = -Math.PI / 2; patch.position.set(x, 0.006, y);
           world.add(patch);
-          for (let i = 0; i < 6; i++) sball(0.07, hex, x + (R.r() - 0.5) * 0.74, 0.1, y + (R.r() - 0.5) * 0.74);
+          for (let i = 0; i < 6; i++) sball(0.07, hex, x + (R.r() - 0.5) * 0.74, 0.1, y + (R.r() - 0.5) * 0.74, 1, BLOOM);
         }
         if (L.pond[c]) {
           sbox(0.96, 0.05, 0.96, 0x6fb7d9, x, 0.0, y, 'water');
@@ -1035,7 +1116,7 @@
           sbox(1, 0.07, 1, th.water, x, -0.065, y, 'water');
           if (R.r() < 0.6) { const pr = f(0.09, 0.15); inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + f(-0.38, 0.38), -0.02, y + f(-0.38, 0.38), pr, pr * 0.6, pr); }
           if (R.r() < 0.35) { const lx = x + f(-0.25, 0.25), lz = y + f(-0.25, 0.25); sbox(0.26, 0.02, 0.26, th.leaf, lx, -0.02, lz); sball(0.06, th.acc[0], lx, 0.01, lz); }
-          if (R.r() < 0.3) { const rh = f(0.3, 0.55); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf), x + f(-0.4, 0.4), rh / 2 - 0.03, y + f(-0.4, 0.4), 0.04, rh, 0.04); }
+          if (R.r() < 0.3) { const rh = f(0.3, 0.55); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), x + f(-0.4, 0.4), rh / 2 - 0.03, y + f(-0.4, 0.4), 0.04, rh, 0.04); }
         } else {
           sbox(1, 0.2, 1, th.grass, x, -0.1, y, 'grass');
           sbox(0.9, 0.1, 0.9, th.wall, x, 0.05, y, 'wall');
@@ -1045,12 +1126,12 @@
         const b = th.bush;
         if (b.lump && R.r() < b.lump) inst('lump', () => new THREE.SphereGeometry(1, 10, 7), () => mat(th.hedgeLight, HEDGY), x + f(-0.14, 0.14), hedgeH - 0.04, y + f(-0.14, 0.14), b.lumpR, b.lumpR * 0.55, b.lumpR, f(0, 3));
         if (b.bloom && R.r() < b.bloom) {
-          for (let i = R.int(1, 3); i > 0; i--) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), hedgeH + 0.02, y + f(-0.38, 0.38));
-          if (!hedgeAt(x, y + 1)) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), f(0.12, hedgeH - 0.1), y + 0.5);
+          for (let i = R.int(1, 3); i > 0; i--) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), hedgeH + 0.02, y + f(-0.38, 0.38), 1, BUSH);
+          if (!hedgeAt(x, y + 1)) sball(0.06, th.acc[b.bloomCol], x + f(-0.38, 0.38), f(0.12, hedgeH - 0.1), y + 0.5, 1, BUSH);
         }
       }
     }
-    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), mat(th.hedge, { tex: 'hedge', vertexColors: true })));
+    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH })));
     world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), mat(th.wall, { tex: 'wall', vertexColors: true })));
     L.rooms.forEach((room) => {
       if (room.plate >= 0) {
@@ -1077,11 +1158,11 @@
       const tx = side === 1 ? W - 1 + out : side === 3 ? -out : along * (W + 4) - 2;
       const tz = side === 0 ? -out : side === 2 ? H - 1 + out : along * (H + 4) - 2;
       const trunk = fo.trunk * s, col = fo.bloom && R.r() < 0.4 ? th.acc[R.int(0, 2)] : R.r() < 0.5 ? th.leaf : th.hedge;
-      inst('trunk', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.wood), tx, trunk / 2 - 0.2, tz, 0.2 * s, trunk, 0.2 * s);
+      inst('trunk', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.wood, WOODY), tx, trunk / 2 - 0.2, tz, 0.2 * s, trunk, 0.2 * s);
       for (let t = 0; t < fo.tiers; t++) {
         const k = 1 - t * 0.24, y = trunk - 0.2 + t * 0.5 * s;
-        if (fo.round > 0.5) inst('crownS' + col, () => new THREE.SphereGeometry(1, 9, 7), () => mat(col), tx, y + 0.5 * s * k, tz, 0.62 * s * k, 0.6 * s * k, 0.62 * s * k);
-        else inst('crownC' + col, () => new THREE.ConeGeometry(1, 1, 7), () => mat(col), tx, y + 0.6 * s * k, tz, 0.66 * s * k, 1.2 * s * k, 0.66 * s * k);
+        if (fo.round > 0.5) inst('crownS' + col, () => new THREE.SphereGeometry(1, 9, 7), () => mat(col, WOODY), tx, y + 0.5 * s * k, tz, 0.62 * s * k, 0.6 * s * k, 0.62 * s * k);
+        else inst('crownC' + col, () => new THREE.ConeGeometry(1, 1, 7), () => mat(col, WOODY), tx, y + 0.6 * s * k, tz, 0.66 * s * k, 1.2 * s * k, 0.66 * s * k);
       }
     }
     flushBatches();
@@ -1099,7 +1180,7 @@
       shadows.push({ x: cellX(m.c), z: cellY(m.c), r: 0.75, a: 0.25 });
       world.add(g);
     }
-    tickers.push((now) => { themeTex.water.offset.set((now / 9000) % 1, (now / 14000) % 1); });
+    buildDrift();
     aoLayer(shadows);
     L.statues.forEach((_, s) => { const g = buildStatue(s); statueMesh.push(g); world.add(g); });
     L.fixtures.forEach((f2) => {
@@ -2038,6 +2119,7 @@
   let camX = 0, camZ = 0, camDist = 16, camAhead = 0.4;
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    if (!w || !h) return;   // a hidden tab can report no size
     renderer.setSize(w, h, false);
     const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
     if (target) target.dispose();
@@ -2125,6 +2207,8 @@
     if (st.held >= 0) statueMesh[st.held].position.set(pl.x, 1.0, pl.z);
     netFrame(now, dt);
     stepParts(dt);
+    wind.time.value = now / 1000;
+    stepDrift(dt, now);
     for (const t of tickers) t(now);
     if (toyMesh) { toyMesh.userData.inner.rotation.y = now / 500; toyMesh.userData.inner.position.y = 0.45 + Math.sin(now / 380) * 0.07; }
 
