@@ -55,9 +55,13 @@
     flsum: { room: true, num: true }, wallsum: { room: true, num: true },
     tallnorth: { room: true, num: true }, tallwest: { room: true, num: true },
     morefl: { rooms: true, cross: true }, sumfl: { rooms: true, cross: true, num: true },
-    bedcount: { room: true, bed: true }, bedrow: { room: true, bed: true }, onbed: { room: true, bed: true },
-    bednear: { single: true, bed: true },
+    // Flowerbed clues. pure: about the beds alone, no statue in it.
+    bedcount: { room: true, bed: true, pure: true }, bedrow: { room: true, bed: true, pure: true },
+    bloom: { room: true, bed: true, pure: true }, bedkinds: { room: true, bed: true, pure: true },
+    bedmatch: { room: true, bed: true, pure: true }, bedmore: { rooms: true, cross: true, bed: true, pure: true },
+    onbed: { room: true, bed: true }, bednear: { single: true, bed: true },
   };
+  const BED_PURE = ['bedcount', 'bedrow', 'bloom', 'bedkinds', 'bedmatch'];
   const CROSS_TYPES = ['row', 'north', 'samecolor', 'morefl', 'colx', 'sumfl'];
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
 
@@ -254,6 +258,24 @@
     }
     return { seen, open };
   }
+  // Clues about the flowerbeds alone. A statue in hand does not change them.
+  function bloomCount(L, pos, r) { return L.rooms[r].beds.filter((b) => pos[b.slot] > 0).length; }
+  function bedMatches(L, pos, r, b) {
+    const W = L.W, col = pos[b.slot];
+    return col > 0 && [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && flowerAt(L, pos, q) === col);
+  }
+  function evalBedClue(L, pos, c) {
+    if (c.t === 'bedmore') return bloomCount(L, pos, c.r1) > bloomCount(L, pos, c.r2);
+    const W = L.W, room = L.rooms[c.room];
+    switch (c.t) {
+      case 'bedcount': return room.beds.filter((b) => pos[b.slot] === c.col).length === c.k;
+      case 'bedrow': return room.beds.some((b) => (c.axis ? b.c % W - room.x0 : ((b.c / W) | 0) - room.y0) === c.row && pos[b.slot] === c.col);
+      case 'bloom': return bloomCount(L, pos, c.room) === c.k;
+      case 'bedkinds': return new Set(room.beds.map((b) => pos[b.slot]).filter((v) => v > 0)).size === c.k;
+      case 'bedmatch': return room.beds.filter((b) => bedMatches(L, pos, c.room, b)).length === c.k;
+    }
+    return false;
+  }
   // Clues about a whole garden.
   function evalRoomClue(L, pos, c) {
     const W = L.W, room = L.rooms[c.room], S = room.statues;
@@ -270,8 +292,6 @@
         const cx = c.cell % W - room.x0, cy = ((c.cell / W) | 0) - room.y0;
         return S.filter((s) => Math.abs(X(s) - cx) <= 1 && Math.abs(Y(s) - cy) <= 1).length === c.k;
       }
-      case 'bedcount': return room.beds.filter((b) => pos[b.slot] === c.col).length === c.k;
-      case 'bedrow': return room.beds.some((b) => (c.axis ? b.c % W - room.x0 : ((b.c / W) | 0) - room.y0) === c.row && pos[b.slot] === c.col);
       case 'onbed': return S.filter((s) => L.bedAt[pos[s]] >= 0).length === c.k;
       case 'spread': return pairs((a, b) => X(a) !== X(b) && Y(a) !== Y(b));
       case 'apart': return pairs((a, b) => Math.abs(X(a) - X(b)) > 1 || Math.abs(Y(a) - Y(b)) > 1);
@@ -289,6 +309,7 @@
   }
   function evalClue(L, pos, c) {
     const W = L.W;
+    if (CLUE_TYPES[c.t].pure) return evalBedClue(L, pos, c);
     if (c.a === undefined && c.r1 === undefined) return evalRoomClue(L, pos, c);
     if (c.a !== undefined && pos[c.a] < 0) return false;
     if (c.b !== undefined && pos[c.b] < 0) return false;
@@ -348,9 +369,14 @@
       case 'colcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' line from the west wall of ' + G + '.';
       case 'near8': return many(c.k, 'stands', 'stand') + ' on the 8 tiles around this rock.';
       case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + ' in ' + G +
-        (c.col ? (c.k === 1 ? ' grows ' : ' grow ') + FLOWERS[c.col] : (c.k === 1 ? ' lies bare' : ' lie bare')) + '.';
+        (c.col ? (c.k <= 1 ? ' grows ' : ' grow ') + FLOWERS[c.col] : (c.k <= 1 ? ' lies bare' : ' lie bare')) + '.';
       case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of ' + G +
         (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
+      case 'bloom': return (c.k === 0 ? 'No flowerbed in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' is' : ' flowerbeds in ' + G + ' are')) + ' in bloom.';
+      case 'bedkinds': return 'The flowerbeds of ' + G + ' grow exactly ' + ['no', 'one kind', 'two kinds', 'three kinds'][c.k] + ' of flower.';
+      case 'bedmatch': return (c.k === 0 ? 'No flowerbed in ' + G + ' grows' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' grows' : ' flowerbeds in ' + G + ' each grow')) +
+        ' the same flower as a tile right beside it.';
+      case 'bedmore': return 'More flowerbeds are in bloom in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
       case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed in ' + G + '.';
       case 'bednear': return 'A flowerbed right beside ' + A + (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
       case 'spread': return 'In ' + G + ', no two statues share a row or a north-to-south line.';
@@ -742,7 +768,13 @@
             if (!room.beds.length) continue;
             if (t === 'onbed') push({ t, room: r, k: S.filter((s) => L.bedAt[pos[s]] >= 0).length });
             else if (t === 'bedcount') { for (let col = 0; col <= 3; col++) push({ t, room: r, col, k: room.beds.filter((b) => pos[b.slot] === col).length }); }
-            else for (const b of room.beds) {
+            else if (t === 'bloom') push({ t, room: r, k: bloomCount(L, pos, r) });
+            else if (t === 'bedkinds') { if (room.beds.length > 1) { const k = new Set(room.beds.map((b) => pos[b.slot]).filter((v) => v > 0)).size; if (k) push({ t, room: r, k }); } }
+            else if (t === 'bedmatch') {
+              // Only where some bed has a flower tile or another bed beside it, so the answer is not always none.
+              const near = room.beds.some((b) => [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && (L.flower[q] || L.bedAt[q] >= 0)));
+              if (near) push({ t, room: r, k: room.beds.filter((b) => bedMatches(L, pos, r, b)).length });
+            } else for (const b of room.beds) {
               push({ t, room: r, axis: 0, row: ((b.c / W) | 0) - room.y0, col: pos[b.slot] });
               push({ t, room: r, axis: 1, row: b.c % W - room.x0, col: pos[b.slot] });
             }
@@ -761,7 +793,10 @@
           } else push({ t, room: r });
         }
       } else if (def.rooms) {
-        for (let r1 = 0; r1 < L.rooms.length; r1++) for (let r2 = 0; r2 < L.rooms.length; r2++) if (r1 !== r2) push({ t, r1, r2 });
+        for (let r1 = 0; r1 < L.rooms.length; r1++) for (let r2 = 0; r2 < L.rooms.length; r2++) {
+          if (r1 === r2 || (t === 'bedmore' && !(L.rooms[r1].beds.length && L.rooms[r2].beds.length))) continue;
+          push({ t, r1, r2 });
+        }
       }
     }
     return out;
@@ -804,6 +839,17 @@
     const chosen = [], usedTypes = new Set(), pos = target.slice();
     // Favour clue types this garden has not used yet, so one kind of sign does not take over.
     const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
+    // In plots with flowerbeds, lean gently towards as many clues about the beds alone as about the statues.
+    // kind: +1 about statues, -1 about beds alone, 0 about both. Gardens without beds are untouched.
+    const bedRoom = L.rooms.map((rm) => rm.beds.length > 0);
+    const kindOf = (t) => (!CLUE_TYPES[t].bed ? 1 : CLUE_TYPES[t].pure ? -1 : 0);
+    const lean = (c) => {
+      const k = kindOf(c.t);
+      if (!k || !c.rooms.some((r) => bedRoom[r])) return 1;
+      let bal = 0;
+      for (const x of chosen) if (x.rooms.some((r) => bedRoom[r] && c.rooms.includes(r))) bal += kindOf(x.t);
+      return Math.min(6, Math.max(1 / 6, Math.pow(2.2, -k * bal)));
+    };
     const sat = (r, arr, c) => {
       const S = L.rooms[r].slots;
       for (let j = 0; j < S.length; j++) pos[S[j]] = arr[j];
@@ -822,7 +868,10 @@
           for (const a of V) if (sat(r, a, c)) v++;
           if (v >= V.length || v < 2) continue;
           opts.push(c);
-          ws.push(tw(c.t) * (v <= V.length * 0.6 ? 2 : 1) * (v <= K ? 2 : 1));
+          // Strong statue clues are favoured. Bed clues favour the gentle ones that leave more open, since the
+          // beds hold far fewer arrangements than the statues and strong bed clues would settle them in one go.
+          const strong = (v <= V.length * 0.6 ? 2 : 1) * (v <= K ? 2 : 1);
+          ws.push(tw(c.t) * lean(c) * (kindOf(c.t) === -1 ? 4 / strong : strong));
         }
         if (!opts.length) break;
         const c = R.weighted(opts, ws);
@@ -835,13 +884,19 @@
       const now = countSolutions(L, RD, chosen, target, 2000).count;
       if (now === 1) break;
       const opts = [], ws = [];
+      // Cross-garden clues go first. Nearly all of them are about statues, so once there is one,
+      // bed-only clues go first too while the bed plots hold no more bed clues than statue clues.
+      let bal = 0;
+      for (const x of chosen) if (x.rooms.some((r) => bedRoom[r])) bal += kindOf(x.t);
+      const crossed = chosen.some((x) => x.cross);
+      const first = (c) => c.cross || (kindOf(c.t) === -1 && (bal > 0 || (bal === 0 && crossed)));
       for (const pass of [true, false]) {
         for (const c of cands) {
-          if (c.cross !== pass || chosen.includes(c)) continue;
+          if (first(c) !== pass || chosen.includes(c)) continue;
           const v = countSolutions(L, RD, chosen.concat([c]), target, 2000).count;
           if (v >= now) continue;
           opts.push(c);
-          ws.push(((now - v) / now + 0.25) * tw(c.t));
+          ws.push(((now - v) / now + 0.25) * tw(c.t) * lean(c));
         }
         if (opts.length) break;
       }
@@ -850,7 +905,12 @@
       chosen.push(c); usedTypes.add(c.t);
     }
     if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
-    for (const c of R.shuffle(chosen)) {
+    // Drop what is not needed, trying first the kind of clue the bed plots hold too many of.
+    let bal = 0;
+    for (const x of chosen) if (x.rooms.some((r) => bedRoom[r])) bal += kindOf(x.t);
+    const order = R.shuffle(chosen), side = (c) => (c.rooms.some((r) => bedRoom[r]) ? kindOf(c.t) * Math.sign(bal) : 0);
+    if (bal) order.sort((a, b) => side(b) - side(a));
+    for (const c of order) {
       const rest = chosen.filter((x) => x !== c);
       if (countSolutions(L, RD, rest, target, 2).count === 1) chosen.splice(chosen.indexOf(c), 1);
     }
@@ -1257,7 +1317,7 @@
       if (kind !== 'cans') tools.push(0);
       // Beds go to the plots with the fewest other gadgets, to keep those plots solvable.
       const few = R2.shuffle(gadgets.map((_, r) => r)).sort((a, b) => Object.keys(gadgets[a]).length - Object.keys(gadgets[b]).length);
-      few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([1, 2, 3], [2, 5, 2]); });
+      few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([2, 3, 4], [2, 5, 3]); });
     }
     const marvels = R2.int(1, 2);
     const rooms = [];
@@ -1305,7 +1365,8 @@
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
     const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
     if (tools.length) {
-      lang.push('bedcount', 'bedrow', 'bednear', 'onbed');
+      // Each garden with beds speaks 3 or 4 of the bed-only clue kinds, so bed puzzles differ too.
+      lang.push(...R.shuffle(BED_PURE).slice(0, R.int(3, 4)), 'bedmore', 'bednear', 'onbed');
       for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
     }
     // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
@@ -1320,7 +1381,7 @@
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
-  const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums' };
+  const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums', bedmore: 'Blooms' };
 
   function tryBuild(seed, plots) {
     work = 0;

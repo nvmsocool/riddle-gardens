@@ -7,6 +7,8 @@ const C = require('../src/core.js');
 const count = Number(process.argv[2] || 40);
 let worst = 0, total = 0, fails = 0, withTools = 0;
 const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
+// Clues in plots with flowerbeds: about the beds alone, or about statues (clues about both are left out).
+const bedMix = { bed: 0, statue: 0, types: new Set() };
 
 function ascii(L) {
   const rows = [];
@@ -76,6 +78,11 @@ for (let n = 1; n <= count; n++) {
     if (!beds.length) bad = 'tools but no flowerbed';
     else if (L.rooms.some((rm) => rm.beds.length && rm.beds.every((b) => L.target[b.slot] === b.start))) bad = 'flowerbeds never tended';
     else if (L.tools.length !== L.toolCols.length) bad = 'tool not placed';
+    for (const c of L.clues) {
+      if (!c.rooms.some((r) => L.rooms[r].beds.length)) continue;
+      const d = C.CLUE_TYPES[c.t];
+      if (d.pure) { bedMix.bed++; bedMix.types.add(c.t); } else if (!d.bed) bedMix.statue++;
+    }
   }
   if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
   if (!bad && !C.oneSlotSolve(L)) bad = 'gates cannot be opened one key at a time';
@@ -105,6 +112,14 @@ for (let n = 1; n <= count; n++) {
     console.log('stats', JSON.stringify(L.stats));
     for (const c of L.clues) console.log(c.cross ? ' X' : ' s', c.text);
   }
+}
+// Plots with flowerbeds should hold about as many bed-only clues as statue clues, of several kinds.
+// Checked only on a sample big enough to say so (about 60 gardens with beds: run with 120 or more).
+const share = bedMix.bed / Math.max(1, bedMix.bed + bedMix.statue);
+console.log(`bed plots: ${bedMix.bed} bed-only clues, ${bedMix.statue} statue clues (bed share ${share.toFixed(2)}), bed-only kinds ${[...bedMix.types].sort().join(',')}`);
+if (withTools >= 50) {
+  if (share < 0.42 || share > 0.6) { fails++; console.log('BAD: bed share', share.toFixed(2), 'is not near half'); }
+  if (bedMix.types.size < 5) { fails++; console.log('BAD: only', bedMix.types.size, 'kinds of bed-only clue'); }
 }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
