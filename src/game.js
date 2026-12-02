@@ -19,7 +19,7 @@
     room: null, me: null, role: 'solo', host: null, peers: [], others: new Map(),
     seq: 0, lastSeq: -1, lastJson: '', lastPos: '', lastPub: 0, lastSweep: 0, lastApplied: false,
     reqId: 0, pending: 0, pendingAt: 0, handled: {}, acks: {}, declined: {}, gone: {}, loading: false, hostGone: 0,
-    autoJoin: '', opening: false,
+    autoJoin: '', opening: false, joinFailed: '',
   };
   const WALL_H = 0.5, HEDGE_H = 0.44, PR = 0.27;
   const KEY_HEX = [0xd94f4f, 0x4f7fd9, 0x48a868], KEY_CSS = ['#d94f4f', '#4f7fd9', '#48a868'];
@@ -720,6 +720,7 @@
         myId = id; table[id] = {};
         if (hosting) { ready = true; resolve(room); return; }
         up = peer.connect(hostId, { reliable: true });
+        setTimeout(() => { if (!ready) fail('no direct connection'); }, 10000);
         up.on('open', () => { ready = true; resolve(room); touch(); });
         up.on('data', (d) => {
           if (!d || d.t !== 's' || !d.peers || typeof d.peers !== 'object') return;
@@ -1032,16 +1033,27 @@
   } else if (joinId) {
     // Arrived by an invite link: connect first, then grow the host's garden rather than one of our own.
     net.autoJoin = joinId;
-    $('veilText').textContent = 'Joining the shared garden…';
-    const alone = (msg) => {
+    const alone = (why) => {
       if (net.role !== 'solo' || L) return;
       net.autoJoin = '';
       if (net.room) { net.room.close(); net.room = null; net.me = null; }
+      net.joinFailed = why;
       startLevel(store.get('rg.cur', 0) || randomSeed());
-      setTimeout(() => toast(msg), 600);
     };
-    webRoom(joinId).then((room) => { useRoom(room); setTimeout(() => alone('That shared garden did not answer. Here is a garden of your own.'), 12000); })
-      .catch(() => alone('That shared garden is no longer open. Here is a garden of your own.'));
+    const attempt = (n) => {
+      $('veilText').textContent = 'Joining the shared garden…' + (n > 1 ? ' (try ' + n + ' of 3)' : '');
+      webRoom(joinId).then((room) => {
+        useRoom(room);
+        setTimeout(() => alone('The host was found but sent no garden. Ask them to keep the game open on their screen.'), 15000);
+      }).catch((e) => {
+        if (n < 3) { setTimeout(() => attempt(n + 1), 1200); return; }
+        const t = e && e.message;
+        alone(t === 'peer-unavailable' ? 'The host could not be found. Their page may be closed or asleep, or the code is from an older session.'
+          : t === 'no peer library' ? 'The connection library did not load. Check your internet connection.'
+          : 'The two devices could not reach each other (' + (t || 'unknown') + '). Being on the same Wi-Fi usually fixes this.');
+      });
+    };
+    attempt(1);
   }
 
   // ---------- panels ----------
@@ -1150,6 +1162,16 @@
       $('typeName').textContent = L.typeName;
       $('veil').hidden = true;
       if (net.role === 'guest') { toast('You joined Garden #' + seedId + '.'); syncFromHost(); return; }
+      if (net.joinFailed) {
+        const why = net.joinFailed;
+        net.joinFailed = '';
+        showDialog('Could not join the shared garden', '<p class="clue" id="joinWhy"></p>' +
+          '<div class="mprow"><button id="joinRetry" class="primary" type="button">Try again</button></div>' +
+          '<p class="dim">Or play this garden of your own.</p>', 'Play alone');
+        $('joinWhy').textContent = why;
+        $('joinRetry').onclick = () => { location.reload(); };
+        return;
+      }
       showDialog('Garden #' + seedId + ': ' + L.typeName,
         '<p class="clue">' + L.rooms.length + ' statue gardens lie locked inside these hedges. Every statue has one right place.</p>' +
         '<ul class="rules"><li>Signs hidden on the hedges say where the statues belong.</li>' +
