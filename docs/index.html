@@ -123,6 +123,10 @@
   .quiet { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; border-radius: 14px; background: transparent; border: 2px solid var(--line); font-weight: 700; color: var(--ink-soft); }
 
   .seed { font-family: var(--display); color: var(--moss); font-size: 1.1rem; letter-spacing: 0.04em; }
+  .toggles { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+  .toggles button { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border-radius: 12px; background: var(--line); color: var(--ink); font: 600 1rem var(--display); text-align: left; }
+  .toggles button b { min-width: 3.2em; padding: 4px 10px; border-radius: 999px; background: var(--paper); color: var(--ink-soft); text-align: center; font-size: 0.9rem; }
+  .toggles button[aria-pressed="true"] b { background: var(--sun); color: #3d2c06; }
   .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 6px; }
   .setrow > span { font-weight: 700; color: var(--ink-soft); }
   .seg { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--line); }
@@ -216,7 +220,13 @@
       </div>
     </div>
     <p class="dim">Changing it regrows this seed with that many plots.</p>
-    <button id="blur" class="quiet" type="button">Tilt-shift blur: on</button>
+    <div id="toggles" class="toggles" role="group" aria-label="Look and effects">
+      <button type="button" data-tog="outline"><span>Outlines</span><b>On</b></button>
+      <button type="button" data-tog="blur"><span>Tilt-shift blur</span><b>On</b></button>
+      <button type="button" data-tog="ao"><span>Ambient occlusion</span><b>On</b></button>
+      <button type="button" data-tog="parts"><span>Drifting seeds and leaves</span><b>On</b></button>
+      <button type="button" data-tog="wind"><span>Wind</span><b>On</b></button>
+    </div>
   </div>
   <button id="notesClose" class="primary" type="button">Back to the garden</button>
 </div>
@@ -1671,6 +1681,7 @@
   const plotsPref = () => { const v = Number(store.get('rg.plots', 2)); return v >= 1 && v <= 4 ? v : 2; };
   const plotWord = (n) => n + (n === 1 ? ' plot' : ' plots');
   let blurOn = store.get('rg.blur', true);
+  let outlineOn = store.get('rg.outline', true), aoOn = store.get('rg.ao', true), partsOn = store.get('rg.parts', true), windOn = store.get('rg.wind', true);
 
   let L = null, st = null, roomUndo = [], moves = 0, truths = [], readSigns = new Set(), won = false;
   const pl = { x: 0, z: 0, face: 0, ang: Math.PI, walk: 0, kx: 0, kz: 0, slow: 0, dizzy: 0 };
@@ -1726,6 +1737,67 @@
     depthTest: false, depthWrite: false,
   });
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+  // Toon outlines: a second pass draws every surface's facing into normTarget (with its depth), and
+  // a dark line goes wherever depth jumps or the facing turns sharply. This runs before the tilt-shift,
+  // so the lines blur with everything else.
+  let normTarget = null, midTarget = null;
+  const outScene = new THREE.Scene();
+  const outlineMat = new THREE.ShaderMaterial({
+    uniforms: { tColor: { value: null }, tNormal: { value: null }, tDepth: { value: null }, px: { value: new THREE.Vector2() }, near: { value: 1 }, far: { value: 100 } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: [
+      'uniform sampler2D tColor, tNormal, tDepth; uniform vec2 px; uniform float near, far; varying vec2 vUv;',
+      // 1/depth changes evenly across a flat surface, so its second difference is zero there and large at a step.
+      'float inv(vec2 uv){ float z = texture2D(tDepth, uv).x * 2.0 - 1.0; return (far + near - z * (far - near)) / (2.0 * near * far); }',
+      'vec3 nrm(vec2 uv){ return texture2D(tNormal, uv).xyz * 2.0 - 1.0; }',
+      'void main(){',
+      '  vec3 c = texture2D(tColor, vUv).rgb;',
+      '  vec2 dx = vec2(px.x, 0.0), dy = vec2(0.0, px.y);',
+      '  float d = inv(vUv);',
+      '  float lap = abs(inv(vUv - dx) + inv(vUv + dx) - 2.0 * d) + abs(inv(vUv - dy) + inv(vUv + dy) - 2.0 * d);',
+      '  float de = smoothstep(0.02, 0.06, lap / d);',
+      '  vec3 n = nrm(vUv);',
+      '  float t = max(max(1.0 - dot(n, nrm(vUv - dx)), 1.0 - dot(n, nrm(vUv + dx))), max(1.0 - dot(n, nrm(vUv - dy)), 1.0 - dot(n, nrm(vUv + dy))));',
+      '  float ne = smoothstep(0.3, 0.6, t);',
+      '  float e = max(de, ne);',
+      '  gl_FragColor = vec4(mix(c, c * 0.3, e * 0.85), 1.0);',
+      '}'].join('\n'),
+    depthTest: false, depthWrite: false,
+  });
+  outScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), outlineMat));
+  const normCache = {};
+  // Instanced and plain meshes get separate materials, so each keeps a program built for its kind.
+  function normalFor(m, inst) {
+    const sway = (m.userData && m.userData.sway) || 0, key = sway + '|' + m.side + (inst ? 'i' : '');
+    if (normCache[key]) return normCache[key];
+    const n = new THREE.MeshNormalMaterial({ side: m.side });
+    if (sway) {
+      n.onBeforeCompile = (sh) => {
+        sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir; sh.uniforms.rgView = { value: cam.matrixWorldInverse };
+        sh.vertexShader = 'uniform float uTime; uniform vec2 uWind; uniform mat4 rgView;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, 'rgView'));
+      };
+      n.customProgramCacheKey = () => 'rgn' + sway.toFixed(4) + (inst ? 'i' : '');
+    }
+    return (normCache[key] = n);
+  }
+  // Sprites and see-through things (labels, particles, painted shade) get no outline.
+  const hiddenForNormals = [], swappedForNormals = [];
+  function normalPass() {
+    scene.traverse((o) => {
+      if (!o.visible) return;
+      const m = o.material;
+      if (o.isSprite || (m && !Array.isArray(m) && (m.transparent || m.depthTest === false))) { o.visible = false; hiddenForNormals.push(o); return; }
+      if (o.isMesh && m && !Array.isArray(m)) { swappedForNormals.push(o, m); o.material = normalFor(m, !!o.isInstancedMesh); }
+    });
+    const bg = scene.background;
+    scene.background = null;
+    renderer.setRenderTarget(normTarget); renderer.render(scene, cam);
+    scene.background = bg;
+    for (const o of hiddenForNormals) o.visible = true;
+    for (let i = 0; i < swappedForNormals.length; i += 2) swappedForNormals[i].material = swappedForNormals[i + 1];
+    hiddenForNormals.length = 0; swappedForNormals.length = 0;
+  }
   const focusPoint = new THREE.Vector3(), labelAt = new THREE.Vector3();
 
   let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], bedMesh = [], playerMesh = null, ring = null;
@@ -1750,21 +1822,7 @@
     if (sway || water) {
       m.onBeforeCompile = (sh) => {
         sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir;
-        if (sway) {
-          sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', [
-            'vec4 rgW = vec4( transformed, 1.0 );',
-            '#ifdef USE_INSTANCING',
-            '  rgW = instanceMatrix * rgW;',
-            '#endif',
-            'rgW = modelMatrix * rgW;',
-            'float rgAlong = dot( rgW.xz, uWind );',
-            'float rgP = uTime * 1.7 - rgAlong * 0.9;',
-            'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
-            'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + rgW.x * 1.7 + rgW.z * 1.3 ) * 0.35 + 0.6;',
-            'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * max( rgW.y, 0.0 );',
-            'vec4 mvPosition = viewMatrix * rgW;',
-            'gl_Position = projectionMatrix * mvPosition;'].join('\n'));
-        }
+        if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway));
         if (water) {
           sh.fragmentShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.fragmentShader.replace('#include <map_fragment>', [
             '#ifdef USE_MAP',
@@ -1777,7 +1835,24 @@
       };
       m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '');
     }
+    m.userData.sway = sway;
     return (matCache[key] = m);
+  }
+  // view names the view-matrix uniform: three r128 does not hand viewMatrix to MeshNormalMaterial.
+  function swayChunk(sway, view) {
+    return [
+      'vec4 rgW = vec4( transformed, 1.0 );',
+      '#ifdef USE_INSTANCING',
+      '  rgW = instanceMatrix * rgW;',
+      '#endif',
+      'rgW = modelMatrix * rgW;',
+      'float rgAlong = dot( rgW.xz, uWind );',
+      'float rgP = uTime * 1.7 - rgAlong * 0.9;',
+      'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
+      'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + rgW.x * 1.7 + rgW.z * 1.3 ) * 0.35 + 0.6;',
+      'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * max( rgW.y, 0.0 );',
+      'vec4 mvPosition = ' + (view || 'viewMatrix') + ' * rgW;',
+      'gl_Position = projectionMatrix * mvPosition;'].join('\n');
   }
   function emojiTex(ch) {
     if (texCache[ch]) return texCache[ch];
@@ -2377,7 +2452,11 @@
     hemi.color.setHex(th.sky); hemi.groundColor.setHex(shade(th.grass, 0.8)); hemi.intensity = th.hemiI;
     sun.color.setHex(th.sun); sun.intensity = th.sunI; sun.position.set(th.sunDir[0], th.sunDir[1], th.sunDir[2]);
     document.documentElement.style.setProperty('--meadow', cssHex(th.outer));
-    wind.dir.value.set(Math.cos(th.wind) * th.breeze, Math.sin(th.wind) * th.breeze);
+    applyWind();
+  }
+  function applyWind() {
+    const k = windOn ? th.breeze : 0;
+    wind.dir.value.set(Math.cos(th.wind) * k, Math.sin(th.wind) * k);
   }
 
   // Seeds and leaves riding the breeze. Each keeps its own place in the world; one that leaves the
@@ -2423,12 +2502,12 @@
       mesh.setColorAt(i, c.setHex(leaf ? leafCols[i % 3] : 0xfffbea));
     }
     geo.setAttribute('aBlur', new THREE.InstancedBufferAttribute(blur, 1));
-    mesh.frustumCulled = false; mesh.renderOrder = 3;
+    mesh.frustumCulled = false; mesh.renderOrder = 3; mesh.visible = partsOn;
     world.add(mesh);
     drift = { mesh, items, dummy: new THREE.Object3D() };
   }
   function stepDrift(dt, now) {
-    if (!drift) return;
+    if (!drift || !partsOn) return;
     const wx = wind.dir.value.x, wz = wind.dir.value.y, t = now / 1000, o = drift.dummy;
     drift.items.forEach((p, i) => {
       // Each keeps its own steady pace. A pace that rose and fell with place bunched them into waves.
@@ -2600,6 +2679,13 @@
   }
 
   // Ground-level ambient occlusion: soft dark bands painted where the ground meets something tall.
+  // Ambient occlusion is the painted ground shade plus the darkening at the foot of hedges and walls.
+  let aoMesh = null;
+  const aoMats = [];
+  function applyAO() {
+    if (aoMesh) aoMesh.visible = aoOn;
+    for (const m of aoMats) if (m.vertexColors !== aoOn) { m.vertexColors = aoOn; m.needsUpdate = true; }
+  }
   function aoLayer(shadows) {
     const S = 20, W = L.W, H = L.H, cv = document.createElement('canvas');
     cv.width = W * S; cv.height = H * S;
@@ -2638,6 +2724,7 @@
     const m = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     m.rotation.x = -Math.PI / 2; m.position.set(W / 2 - 0.5, 0.034, H / 2 - 0.5); m.renderOrder = 1;
     world.add(m);
+    aoMesh = m; applyAO();
   }
 
   // ---------- marvels ----------
@@ -2932,8 +3019,10 @@
         }
       }
     }
-    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH })));
-    world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), mat(th.wall, { tex: 'wall', vertexColors: true })));
+    const hedgeMat = mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH }), wallMat = mat(th.wall, { tex: 'wall', vertexColors: true });
+    for (const m of [hedgeMat, wallMat]) if (!aoMats.includes(m)) aoMats.push(m);
+    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), hedgeMat));
+    world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), wallMat));
     L.rooms.forEach((room) => {
       if (room.plate >= 0) {
         sbox(0.72, 0.07, 0.72, 0xa58fd0, cellX(room.plate), 0.0, cellY(room.plate));
@@ -3644,7 +3733,7 @@
       '<ul class="rules">' + (WEB ? '<li>Other players scan the code. The page opens and puts them in your garden.</li>'
         : '<li>Other players scan the code, open the page signed in to Claude, and tap <b>Join their garden</b>.</li>' +
           '<li>They need access to this page first. Share it with them from its Share menu.</li>') +
-      '<li>Your device runs the garden. Keep this page open. If you leave, the others carry on alone.</li></ul>', 'Done');
+      '<li>Your device runs the garden. Keep this page open. If you leave, the others carry on alone.</li></ul>', 'Back to the garden');
     $('dialogBack').hidden = false;
     const cv = $('qr');
     try {
@@ -4083,7 +4172,7 @@
       h += '<div class="menu">' +
         item('mp', 'Play together', net.status || 'Host multiplayer') +
         item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
-        item('settings', 'Settings', plotWord(plotsPref()) + ' per garden · tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
+        item('settings', 'Settings', plotWord(plotsPref()) + ' per garden · look and effects') +
         item('dev', 'Dev tools', 'Spawn AI gardeners') + '</div>';
     }
     $('notesBody').innerHTML = h;
@@ -4091,7 +4180,7 @@
     $('secSettings').hidden = view !== 'settings';
     $('notesBack').hidden = view === 'menu' || view === 'signs';
     $('seedInput').value = L.id;
-    $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
+    markToggles();
     markPlots();
     $('notesTitle').textContent = title;
     $('notes').scrollTop = 0;
@@ -4272,9 +4361,26 @@
     if (L && v === L.id && L.plots === plotsPref()) { $('notes').hidden = true; return; }
     startLevel(v);
   });
-  $('blur').addEventListener('click', () => {
-    blurOn = !blurOn; store.set('rg.blur', blurOn);
-    $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
+  // Look and effects: each switch is kept on this device.
+  const TOGGLES = {
+    outline: { label: 'Outlines', get: () => outlineOn, set: (v) => { outlineOn = v; } },
+    blur: { label: 'Tilt-shift blur', get: () => blurOn, set: (v) => { blurOn = v; } },
+    ao: { label: 'Ambient occlusion', get: () => aoOn, set: (v) => { aoOn = v; applyAO(); } },
+    parts: { label: 'Drifting seeds and leaves', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; } },
+    wind: { label: 'Wind', get: () => windOn, set: (v) => { windOn = v; if (th) applyWind(); } },
+  };
+  function markToggles() {
+    for (const b of document.querySelectorAll('#toggles button[data-tog]')) {
+      const t = TOGGLES[b.dataset.tog], on = t.get();
+      b.setAttribute('aria-pressed', String(on));
+      b.querySelector('b').textContent = on ? 'On' : 'Off';
+    }
+  }
+  $('toggles').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tog]');
+    if (!b) return;
+    const k = b.dataset.tog, t = TOGGLES[k], v = !t.get();
+    t.set(v); store.set('rg.' + k, v); markToggles();
   });
   window.addEventListener('hashchange', () => {
     const h = hashSeed(), p = hashPlots() || plotsPref();
@@ -4343,6 +4449,15 @@
     if (target) target.dispose();
     target = renderer.capabilities.isWebGL2 ? new THREE.WebGLMultisampleRenderTarget(buf.x, buf.y, { stencilBuffer: true }) : new THREE.WebGLRenderTarget(buf.x, buf.y, { stencilBuffer: true });
     postMat.uniforms.px.value.set(1 / buf.x, 1 / buf.y);
+    if (normTarget) { normTarget.depthTexture.dispose(); normTarget.dispose(); }
+    if (midTarget) midTarget.dispose();
+    normTarget = new THREE.WebGLRenderTarget(buf.x, buf.y);
+    normTarget.depthTexture = new THREE.DepthTexture(buf.x, buf.y);
+    normTarget.depthTexture.type = THREE.UnsignedIntType;
+    midTarget = new THREE.WebGLRenderTarget(buf.x, buf.y);
+    // Lines about one CSS pixel wide, whatever the screen density.
+    const line = Math.max(1, (buf.y / h) * 0.75);
+    outlineMat.uniforms.px.value.set(line / buf.x, line / buf.y);
     postMat.uniforms.maxR.value = 4.5 * (buf.y / h) * Math.max(1, Math.min(w, h) / 420);
     cam.aspect = w / h;
     const vHalf = Math.tan((cam.fov / 2) * Math.PI / 180), hHalf = vHalf * cam.aspect;
@@ -4463,13 +4578,25 @@
     const tilt = 56 * Math.PI / 180, lookZ = camZ + camAhead;
     cam.position.set(camX, Math.sin(tilt) * camDist, lookZ + Math.cos(tilt) * camDist);
     cam.lookAt(camX, 0, lookZ);
-    if (blurOn && target) {
+    // Order: the scene, then outlines, then the tilt-shift blur over the result.
+    const lines = outlineOn && normTarget, blur = blurOn && target;
+    if (!lines && !blur) { renderer.render(scene, cam); return; }
+    renderer.setRenderTarget(target); renderer.render(scene, cam);
+    let colour = target.texture;
+    if (lines) {
+      normalPass();
+      const u = outlineMat.uniforms;
+      u.tColor.value = target.texture; u.tNormal.value = normTarget.texture; u.tDepth.value = normTarget.depthTexture;
+      u.near.value = cam.near; u.far.value = cam.far;
+      renderer.setRenderTarget(blur ? midTarget : null); renderer.render(outScene, postCam);
+      colour = midTarget.texture;
+    }
+    if (blur) {
       focusPoint.set(pl.x, 0, pl.z).project(cam);
       postMat.uniforms.focus.value = focusPoint.y * 0.5 + 0.5;
-      postMat.uniforms.tDiffuse.value = target.texture;
-      renderer.setRenderTarget(target); renderer.render(scene, cam);
+      postMat.uniforms.tDiffuse.value = colour;
       renderer.setRenderTarget(null); renderer.render(postScene, postCam);
-    } else renderer.render(scene, cam);
+    }
   }
 
   // Hold the screen upright where the browser allows it (an installed app, or full screen).

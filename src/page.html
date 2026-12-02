@@ -123,6 +123,10 @@
   .quiet { display: block; width: 100%; margin-top: 10px; padding: 11px 16px; border-radius: 14px; background: transparent; border: 2px solid var(--line); font-weight: 700; color: var(--ink-soft); }
 
   .seed { font-family: var(--display); color: var(--moss); font-size: 1.1rem; letter-spacing: 0.04em; }
+  .toggles { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+  .toggles button { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border-radius: 12px; background: var(--line); color: var(--ink); font: 600 1rem var(--display); text-align: left; }
+  .toggles button b { min-width: 3.2em; padding: 4px 10px; border-radius: 999px; background: var(--paper); color: var(--ink-soft); text-align: center; font-size: 0.9rem; }
+  .toggles button[aria-pressed="true"] b { background: var(--sun); color: #3d2c06; }
   .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 4px 0 6px; }
   .setrow > span { font-weight: 700; color: var(--ink-soft); }
   .seg { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--line); }
@@ -216,7 +220,13 @@
       </div>
     </div>
     <p class="dim">Changing it regrows this seed with that many plots.</p>
-    <button id="blur" class="quiet" type="button">Tilt-shift blur: on</button>
+    <div id="toggles" class="toggles" role="group" aria-label="Look and effects">
+      <button type="button" data-tog="outline"><span>Outlines</span><b>On</b></button>
+      <button type="button" data-tog="blur"><span>Tilt-shift blur</span><b>On</b></button>
+      <button type="button" data-tog="ao"><span>Ambient occlusion</span><b>On</b></button>
+      <button type="button" data-tog="parts"><span>Drifting seeds and leaves</span><b>On</b></button>
+      <button type="button" data-tog="wind"><span>Wind</span><b>On</b></button>
+    </div>
   </div>
   <button id="notesClose" class="primary" type="button">Back to the garden</button>
 </div>
