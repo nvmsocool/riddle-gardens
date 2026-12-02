@@ -1,0 +1,86 @@
+<title>Riddle Gardens</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@500;700&display=swap">
+<style>
+  /* Layout: one paper card centred on a meadow; the way through to the game is the only loud thing. */
+  :root {
+    --meadow: #86b871;
+    --meadow-deep: #5f9a55;
+    --paper: #fdf7e6;
+    --ink: #33402c;
+    --ink-soft: #6b775f;
+    --moss: #2f5d3a;
+    --sun: #f2b84b;
+    --sun-edge: #9a6a12;
+    --display: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+    --body: "Nunito", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: light;
+  }
+  html, body { height: 100%; }
+  body {
+    background: var(--meadow); color: var(--ink); font: 500 16px/1.5 var(--body);
+    display: flex; align-items: center; justify-content: center; padding-block: 24px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+    background-image: radial-gradient(circle at 20% 15%, rgba(255, 255, 255, 0.16) 0 90px, transparent 91px),
+      radial-gradient(circle at 85% 80%, rgba(47, 93, 58, 0.18) 0 140px, transparent 141px);
+  }
+  main {
+    background: var(--paper); border-radius: 24px; padding: 26px 24px 24px; width: 100%; max-width: 420px;
+    box-shadow: 0 6px 0 rgba(47, 93, 58, 0.4), 0 18px 40px rgba(30, 60, 30, 0.25);
+    display: flex; flex-direction: column; gap: 14px; text-align: center;
+  }
+  h1 { font: 600 1.7rem/1.15 var(--display); color: var(--moss); margin: 0; text-wrap: balance; }
+  p { margin: 0; }
+  .lead { font-weight: 700; font-size: 1.05rem; }
+  .dim { color: var(--ink-soft); font-size: 0.9rem; }
+  #go {
+    display: block; padding: 16px 18px; border-radius: 18px; text-decoration: none;
+    background: linear-gradient(#ffd774, var(--sun)); color: #3d2c06; border: 3px solid var(--sun-edge);
+    font: 600 1.25rem/1 var(--display); box-shadow: 0 6px 0 var(--sun-edge), 0 12px 16px rgba(30, 60, 30, 0.25);
+  }
+  #go:active { transform: translateY(5px); box-shadow: 0 1px 0 var(--sun-edge); }
+  #go:focus-visible, #copy:focus-visible { outline: 3px solid var(--moss); outline-offset: 3px; }
+  #qr { width: 180px; height: 180px; margin: 4px auto 0; background: #fff; border-radius: 12px; image-rendering: pixelated; }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; }
+  #url { word-break: break-all; user-select: all; -webkit-user-select: all; font-weight: 700; color: var(--moss); min-width: 0; }
+  #copy {
+    font: 700 0.85rem var(--body); color: var(--ink-soft); background: transparent; cursor: pointer;
+    border: 2px solid rgba(51, 64, 44, 0.2); border-radius: 10px; padding: 6px 12px;
+  }
+</style>
+
+<main>
+  <h1>Riddle Gardens has moved</h1>
+  <p class="lead">The game now lives on its own web page.</p>
+  <a id="go" href="https://nvmsocool.github.io/riddle-gardens/" target="_blank" rel="noopener">Open the game</a>
+  <p class="dim">This page cannot send you there by itself, so the button does it. On another device, scan the code.</p>
+  <canvas id="qr" width="180" height="180" aria-label="QR code for the game's web page"></canvas>
+  <div class="row"><span id="url">https://nvmsocool.github.io/riddle-gardens/</span><button id="copy" type="button">Copy</button></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+  (function () {
+    // A link to one garden (#garden-123) carries through to the same garden on the web page.
+    var base = 'https://nvmsocool.github.io/riddle-gardens/';
+    var seed = /^#garden-\d{1,7}$/.test(location.hash) ? location.hash : '';
+    var url = base + seed;
+    document.getElementById('go').href = url;
+    document.getElementById('url').textContent = url;
+    var cv = document.getElementById('qr');
+    try {
+      var qr = window.qrcode(0, 'M');
+      qr.addData(url); qr.make();
+      var n = qr.getModuleCount(), cell = Math.floor(180 / (n + 4)), off = Math.floor((180 - cell * n) / 2), g = cv.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 180, 180);
+      g.fillStyle = '#1d2b1f';
+      for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (qr.isDark(y, x)) g.fillRect(off + x * cell, off + y * cell, cell, cell);
+    } catch (e) { cv.hidden = true; }
+    var btn = document.getElementById('copy');
+    btn.addEventListener('click', function () {
+      var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1500); };
+      var pick = function () { var r = document.createRange(); r.selectNodeContents(document.getElementById('url')); var s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+      try { navigator.clipboard.writeText(url).then(done, pick); } catch (e) { pick(); }
+    });
+  })();
+</script>
