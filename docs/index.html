@@ -2221,11 +2221,12 @@
   function everyone() {
     const list = [{ g: playerMesh, x: pl.x, z: pl.z, me: true }];
     net.others.forEach((o) => { if (o.g) list.push({ g: o.g, x: o.x, z: o.z, me: false }); });
+    for (const b of bots) if (b.g) list.push({ g: b.g, x: b.x, z: b.z, me: false });
     return list;
   }
   function gardenerByKey(key) {
     if (key && key === net.me) return { g: playerMesh, x: pl.x, z: pl.z, me: true };
-    const o = net.others.get(key);
+    const o = net.others.get(key) || bots.find((b) => b.key === key);
     return o && o.g ? { g: o.g, x: o.x, z: o.z, me: false } : null;
   }
   // Show a toy being used by the gardener in src ({ g, x, z, a }) on the gardener named by victimKey.
@@ -2275,10 +2276,12 @@
     toyCool = now + 650;
     const fx = Math.sin(pl.ang), fz = Math.cos(pl.ang), reach = TOYS[toyKind].reach;
     let best = '', bestD = reach;
-    net.others.forEach((o, key) => {
+    const aim = (o, key) => {
       const dx = o.x - pl.x, dz = o.z - pl.z, d = Math.hypot(dx, dz);
       if (d < bestD && (d < 0.6 || (dx * fx + dz * fz) / d > 0.25)) { best = key; bestD = d; }
-    });
+    };
+    net.others.forEach(aim);
+    for (const b of bots) aim(b, b.key);
     playFx({ g: playerMesh, x: pl.x, z: pl.z, a: pl.ang }, best);
     if (net.role !== 'solo') say({ fx: { n: ++net.fxN, v: best } });
   }
@@ -3567,11 +3570,12 @@
       try { if (joinId) history.replaceState(null, '', location.pathname + location.hash); } catch (e) { /* history may be unavailable */ }
     }
     if (L && st) {
-      st.carry = {}; dropOrphans();
+      for (const k of Object.keys(st.carry)) if (!isBot(st.carry[k])) delete st.carry[k];
+      dropOrphans((q) => st.carry[q] !== undefined);
       // Whoever is no longer here lets go of what they held. A guest who leaves lets go too; a host keeps theirs.
       for (const k of Object.keys(st.ihold)) {
         const i = Number(k), who = st.ihold[k], mine = who === (was === 'guest' ? meWas : 'host');
-        if (mine && was !== 'guest') continue;
+        if ((mine && was !== 'guest') || isBot(who)) continue;
         const o = net.others.get(who === 'host' ? hostWas : who);
         putDown(i, mine ? playerCell() : o ? Math.round(o.z) * L.W + Math.round(o.x) : L.start);
       }
@@ -3691,6 +3695,7 @@
       holders.delete('host');
       let lost = false, dropped = false;
       holders.forEach((peer) => {
+        if (isBot(peer)) return;
         if (here.has(peer)) { delete net.gone[peer]; return; }
         if (!net.gone[peer]) { net.gone[peer] = now; return; }
         if (now - net.gone[peer] < 4000) return;
@@ -3728,6 +3733,220 @@
       });
     };
     attempt(1);
+  }
+
+  // ---------- AI gardeners (dev tools) ----------
+  // Extra gardeners run by this device, for trying things out. They act through the same rules as a
+  // guest would: one statue in the arms, one item in the hand. Three kinds:
+  //   still   stands where it was put
+  //   wander  walks to random places it can reach
+  //   solve   works through the garden: fetches keys, pulls levers, and plays each plot's solution
+  let bots = [], botSeq = 0;
+  const isBot = (key) => typeof key === 'string' && key.slice(0, 3) === 'bot';
+  const botCell = (b) => Math.round(b.z) * L.W + Math.round(b.x);
+  const dirTo = (from, to) => ({ [-L.W]: 0, 1: 1, [L.W]: 2, [-1]: 3 })[to - from];
+  function carriedBy(key) { for (const k of Object.keys(st.carry)) if (st.carry[k] === key) return Number(k); return -1; }
+  function spawnBot(kind) {
+    if (!L) return;
+    if (net.role === 'guest') { toast('Only the host can add AI gardeners.'); return; }
+    const used = new Set(bots.map((b) => b.col));
+    let col = 1;
+    while (used.has(col) && col < PLAYER_HEX.length - 1) col++;
+    bots.push({ key: 'bot' + (++botSeq), kind, col, x: pl.x, z: pl.z, a: pl.ang, walk: 0, g: null, job: null, cool: 0.6, room: 0, step: 0, fresh: true, fails: 0, done: false });
+    toast(kind === 'solve' ? 'A solver joins the garden.' : kind === 'wander' ? 'A wanderer joins the garden.' : 'A gardener stands and watches.');
+  }
+  function clearBots() {
+    for (const b of bots) {
+      if (b.g && b.g.parent) b.g.parent.remove(b.g);
+      for (const k of Object.keys(st.carry)) if (st.carry[k] === b.key) delete st.carry[k];
+      const i = heldItem(b.key);
+      if (i >= 0) putDown(i, botCell(b));
+    }
+    bots = [];
+    dropOrphans();
+    refresh();
+  }
+
+  // Where could a gardener walk, with these gates open and these levers pulled?
+  function botWalkable(cell, opened, bits, carrying) {
+    const t = L.cells[cell];
+    if (t === T.FLOOR) return !C.raised(L, st.lever, cell) && C.occupant(st.pos, cell) < 0;
+    if (t !== T.PATH && t !== T.DOOR) return false;
+    if (carrying && t === T.PATH) return false;
+    const gate = L.gateAt[cell];
+    return !gate || C.gateOpen(gate, opened, bits);
+  }
+  // Flood from a tile. prev[c] is the tile c was reached from, or -1 where the flood did not get.
+  function botFlood(from, opened, bits, carrying) {
+    const prev = new Int32Array(L.cells.length).fill(-1), queue = [from];
+    prev[from] = from;
+    for (let i = 0; i < queue.length; i++) {
+      const p = queue[i];
+      for (const q of [p - L.W, p + 1, p + L.W, p - 1]) {
+        if (q < 0 || q >= prev.length || prev[q] >= 0 || !botWalkable(q, opened, bits, carrying)) continue;
+        prev[q] = p; queue.push(q);
+      }
+    }
+    return prev;
+  }
+  function pathFrom(prev, to) {
+    const path = [];
+    for (let c = to; prev[c] !== c; c = prev[c]) path.push(c);
+    return path.reverse();
+  }
+  const besideIn = (prev, cell) => [cell - L.W, cell + 1, cell + L.W, cell - 1].find((q) => q >= 0 && q < prev.length && prev[q] >= 0);
+
+  // Find the next thing to do so that the bot ends up on one of `stands`, holding item `need` (or -1 for any).
+  // Searches over lever pulls, keys fetched one at a time, and gates unlocked. Returns one step:
+  //   { path, stand, target, expect }  walk there, face target, tap, expecting that kind of action
+  //   { path, stand, take: i }         walk there and take item i
+  //   { path, stand, arrive: true }    the goal tile itself
+  function botPlan(bot, stands, need) {
+    const from = botCell(bot), carrying = carriedBy(bot.key) >= 0;
+    const loc0 = items.map((it, i) => (st.iloc[i] === -2 ? (st.ihold[i] === bot.key ? -2 : -1) : st.iloc[i]));
+    const wanted = items.map((it, i) => it.kind === 'key' || i === need);
+    const levers = L.fixtures.filter((f) => f.type === 'lever' && f.kind === 'gate');
+    const root = { pc: from, bits: st.bits, opened: st.opened, loc: loc0, parent: null, prim: null };
+    const queue = [root], seen = new Set();
+    for (let n = 0; n < queue.length && n < 1500; n++) {
+      const s = queue[n], prev = botFlood(s.pc, s.opened, s.bits, carrying);
+      let min = 0;
+      while (prev[min] < 0) min++;
+      const key = s.bits + '|' + s.opened + '|' + min + '|' + s.loc.join();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const held = s.loc.indexOf(-2), hit = stands.find((q) => prev[q] >= 0);
+      if (hit !== undefined && (need < 0 || held === need)) {
+        if (s === root) return { path: pathFrom(prev, hit), stand: hit, arrive: true };
+        let first = s;
+        while (first.parent !== root) first = first.parent;
+        return first.prim;
+      }
+      if (carrying) continue;                // no errands with a statue in the arms
+      const isRoot = s === root, child = (pc, bits, opened, loc, prim) => queue.push({ pc, bits, opened, loc, parent: s, prim: isRoot ? prim : null });
+      for (const f of levers) {
+        const at = besideIn(prev, f.cell);
+        if (at !== undefined) child(at, s.bits ^ (1 << f.lever), s.opened, s.loc, isRoot && { path: pathFrom(prev, at), stand: at, target: f.cell, expect: 'lever' });
+      }
+      s.loc.forEach((cell, i) => {
+        if (!wanted[i] || cell < 0 || prev[cell] < 0) return;
+        const loc = s.loc.slice();
+        if (held >= 0) loc[held] = cell;
+        loc[i] = -2;
+        child(cell, s.bits, s.opened, loc, isRoot && { path: pathFrom(prev, cell), stand: cell, take: i });
+      });
+      if (held >= 0 && items[held].kind === 'key') {
+        const gate = L.gates[L.keys[items[held].ref].gate], at = (s.opened >> gate.id) & 1 ? undefined : besideIn(prev, gate.c);
+        if (at !== undefined) { const loc = s.loc.slice(); loc[held] = -1; child(at, s.bits, s.opened | (1 << gate.id), loc, isRoot && { path: pathFrom(prev, at), stand: at, target: gate.c, expect: 'unlock' }); }
+      }
+    }
+    return null;
+  }
+
+  // What the solver wants to do next: { stands, target, expect, need } or null when there is nothing left.
+  function solverGoal(bot) {
+    while (bot.room < L.rooms.length) {
+      const r = bot.room, room = L.rooms[r], plan = L.solution[r];
+      if (bot.step === 0 && carriedBy(bot.key) < 0 && room.slots.every((q) => st.pos[q] === L.target[q])) { bot.room++; bot.fresh = true; continue; }
+      if (bot.fresh) {
+        // The stored solution starts from the plot as it first was. Ring the bell until it is.
+        if (!roomUndo[r].length) { bot.fresh = false; bot.step = 0; }
+        else {
+          const bell = L.fixtures.find((f) => f.type === 'bell' && f.room === r);
+          return { stands: [bell.cell - L.W, bell.cell + 1, bell.cell + L.W, bell.cell - 1].filter((q) => L.cells[q] === T.FLOOR), target: bell.cell, expect: 'bell', need: -1 };
+        }
+      }
+      const m = plan[bot.step];
+      if (!m) { if (room.slots.every((q) => st.pos[q] === L.target[q])) { bot.room++; bot.step = 0; bot.fresh = true; continue; } bot.fresh = true; bot.fails++; return null; }
+      if (m.t === 'move') return { stands: [m.n], target: m.n + C.dirStep(L, m.d), expect: 'move', need: -1 };
+      if (m.t === 'carry') {
+        if (st.carry[m.s] === bot.key) return { stands: [m.n], target: m.c, expect: 'put', need: -1, keep: false };
+        const p = st.pos[m.s];
+        if (!(p >= 0)) return null;
+        return { stands: [p - L.W, p + 1, p + L.W, p - 1].filter((q) => L.cells[q] === T.FLOOR), target: p, expect: 'pick', need: -1, keep: true };
+      }
+      if (m.t === 'tool') return { stands: [m.n], target: m.c, expect: 'tool', need: items.findIndex((it) => it.kind === 'tool' && L.tools[it.ref].col === m.col) };
+      if (m.t === 'winch' || m.t === 'spin') {
+        const f = L.fixtures.find((x) => x.type === m.t && x.room === r && (m.i === undefined || x.i === m.i));
+        return { stands: [m.n], target: f.cell, expect: m.t, need: -1 };
+      }
+      const f = L.fixtures.find((x) => x.type === 'lever' && x.kind === 'pillar' && x.room === r);
+      return { stands: [f.cell - L.W, f.cell + 1, f.cell + L.W, f.cell - 1].filter((q) => L.cells[q] === T.PATH), target: f.cell, expect: 'lever', need: -1 };
+    }
+    return null;
+  }
+
+  function botThink(bot) {
+    if (bot.kind === 'still' || won) return;
+    if (bot.kind === 'wander') {
+      const prev = botFlood(botCell(bot), st.opened, st.bits, false), open = [];
+      for (let q = 0; q < prev.length; q++) if (prev[q] >= 0) open.push(q);
+      bot.job = { path: pathFrom(prev, open[Math.floor(Math.random() * open.length)]), then: null };
+      bot.cool = rnd(0.4, 2);
+      return;
+    }
+    if (bot.fails > 8) { bot.fails = 0; bot.cool = 5; return; }
+    const goal = solverGoal(bot);
+    if (!goal) { if (bot.room >= L.rooms.length) bot.done = true; bot.cool = 1; return; }
+    const step = botPlan(bot, goal.stands, goal.need);
+    if (!step) { bot.cool = 1.2; bot.fails++; return; }       // no way just now: someone may hold what is needed
+    bot.job = { path: step.path, then: step.arrive ? { stand: step.stand, target: goal.target, expect: goal.expect, final: goal } : step };
+  }
+
+  // The bot has arrived. Do the tap it came for, by the same rules as a guest's request.
+  function botAct(bot, job) {
+    const pc = botCell(bot), ctx = { key: bot.key, pc, face: 0, held: carriedBy(bot.key), item: heldItem(bot.key) };
+    let ok = false;
+    if (job.take !== undefined) {
+      ok = st.iloc[job.take] === pc;
+      if (ok) exec({ t: 'take', i: job.take, c: pc }, ctx, false);
+    } else {
+      ctx.face = dirTo(pc, job.target);
+      const a = ctx.face === undefined ? null : probe(ctx);
+      const needsResult = !!a && (a.t === 'winch' || a.t === 'spin' || (a.t === 'lever' && a.f.kind === 'pillar'));
+      ok = !!a && a.t === job.expect && !!CHANGES[a.t] && !(needsResult && !a.res);
+      if (ok && a.t === 'bell' && !roomUndo[a.f.room].length) ok = false;
+      if (ok) { bot.a = [Math.PI, Math.PI / 2, 0, -Math.PI / 2][ctx.face]; pushUndo(a); exec(a, ctx, false); }
+    }
+    if (bot.kind !== 'solve') return;
+    if (!ok) { bot.fails++; if (job.final) bot.fresh = carriedBy(bot.key) < 0; bot.cool = 0.8; return; }
+    bot.fails = 0;
+    if (job.final && job.final.expect !== 'bell' && !job.final.keep) bot.step++;
+  }
+
+  function botFrame(dt, now) {
+    for (const bot of bots) {
+      if (!bot.g || bot.g.parent !== world) { bot.g = gardener(bot.col); world.add(bot.g); }
+      let moving = false;
+      const job = bot.job;
+      if (job && job.path.length) {
+        const next = job.path[0];
+        if (!botWalkable(next, st.opened, st.bits, carriedBy(bot.key) >= 0)) { bot.job = null; bot.cool = 0.5; }   // the way shut: think again
+        else {
+          const tx = cellX(next), tz = cellY(next), dx = tx - bot.x, dz = tz - bot.z, d = Math.hypot(dx, dz), stepLen = 3.1 * dt;
+          if (d <= stepLen) { bot.x = tx; bot.z = tz; job.path.shift(); }
+          else { bot.x += dx / d * stepLen; bot.z += dz / d * stepLen; }
+          if (d > 1e-3) { let turn = Math.atan2(dx, dz) - bot.a; while (turn > Math.PI) turn -= 2 * Math.PI; while (turn < -Math.PI) turn += 2 * Math.PI; bot.a += turn * Math.min(1, dt * 12); }
+          bot.walk += dt * 9; moving = true;
+        }
+      } else if (job) {
+        if (!anims.length) { bot.job = null; bot.cool = Math.max(bot.cool, 0.45); if (job.then) botAct(bot, job.then); }
+      } else if ((bot.cool -= dt) <= 0 && !anims.length) {
+        bot.cool = 0.3;
+        // A statue pushed onto the bot's tile, or a pillar risen under it: step off first.
+        if (!botWalkable(botCell(bot), st.opened, st.bits, false)) {
+          const out = [1, -1, L.W, -L.W].map((s) => botCell(bot) + s).find((q) => botWalkable(q, st.opened, st.bits, false));
+          if (out !== undefined) { bot.x = cellX(out); bot.z = cellY(out); }
+        }
+        botThink(bot);
+      }
+      bot.g.position.set(bot.x, 0, bot.z);
+      paint(bot.g, bot.col);
+      setHand(bot.g, handKeyOf(heldItem(bot.key)));
+      pose(bot.g, bot.a, bot.walk, moving, dt, now);
+      const q = carriedBy(bot.key);
+      if (q >= 0) statueMesh[q].position.set(bot.x, 1.0, bot.z);
+    }
   }
 
   // ---------- panels ----------
@@ -3800,6 +4019,13 @@
     } else if (view === 'garden') {
       title = 'This garden';
       h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> grows this exact garden for anyone who enters it.</p>';
+    } else if (view === 'dev') {
+      title = 'Dev tools';
+      h += '<p class="dim">AI gardeners appear where you stand. ' + bots.length + ' in the garden now.</p><div class="mprow">' +
+        '<button class="primary" type="button" data-dev="solve">Spawn a solver</button>' +
+        '<button class="primary" type="button" data-dev="wander">Spawn a wanderer</button>' +
+        '<button class="primary" type="button" data-dev="still">Spawn one that stands still</button>' +
+        '<button class="quiet" type="button" data-dev="clear">Remove all AI gardeners</button></div>';
     } else if (view === 'settings') {
       title = 'Settings';
     } else {
@@ -3807,7 +4033,8 @@
       h += '<div class="menu">' +
         item('mp', 'Play together', net.status || 'Invite friends with a QR code') +
         item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
-        item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) + '</div>';
+        item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
+        item('dev', 'Dev tools', 'Spawn AI gardeners') + '</div>';
     }
     $('notesBody').innerHTML = h;
     $('secGarden').hidden = view !== 'garden';
@@ -3879,6 +4106,8 @@
       st = { pos: C.startPos(L), lever: L.lever0.slice(), held: -1, carry: {}, opened: 0, bits: 0, cut: -1, iloc: items.map((it) => it.home), ihold: {} };
       pl.kx = pl.kz = pl.slow = pl.dizzy = 0;
       net.lastApplied = false;
+      for (const b of bots) if (b.g && b.g.parent) b.g.parent.remove(b.g);
+      bots = [];
       roomUndo = L.rooms.map(() => []); moves = 0; readSigns = new Set(); won = false;
       pl.x = cellX(L.start); pl.z = cellY(L.start); pl.face = 0; pl.ang = Math.PI;
       buildWorld();
@@ -3956,6 +4185,8 @@
   $('progress').addEventListener('click', () => { if (L) showNotes('signs'); });
   $('dialogBtn').addEventListener('click', closeDialog);
   $('notesBody').addEventListener('click', (e) => {
+    const dv = e.target.closest('button[data-dev]');
+    if (dv) { $('notes').hidden = true; if (dv.dataset.dev === 'clear') clearBots(); else spawnBot(dv.dataset.dev); return; }
     const v = e.target.closest('button[data-view]');
     if (v) { showNotes(v.dataset.view); return; }
     const b = e.target.closest('button[data-mp]');
@@ -4085,12 +4316,14 @@
       if (Math.abs(pl.kx) + Math.abs(pl.kz) < 0.05) pl.kx = pl.kz = 0;
     }
     // Gardeners are solid to each other. Each screen moves only its own gardener, half the overlap.
-    net.others.forEach((o) => {
+    const bump = (o) => {
       const dx = pl.x - o.x, dz = pl.z - o.z, d = Math.hypot(dx, dz);
       if (d >= 0.44) return;
       if (d < 1e-4) { pl.x += 0.02; return; }
       pl.x += dx / d * (0.44 - d) * 0.5; pl.z += dz / d * (0.44 - d) * 0.5;
-    });
+    };
+    net.others.forEach(bump);
+    bots.forEach(bump);
     resolve(); resolve();
     if (!frozen && !won) watchSigns(dt, !!(vx || vy));
     paint(playerMesh, myColor());
@@ -4098,6 +4331,7 @@
     pose(playerMesh, pl.ang, pl.walk, !!(vx || vy), dt, now);
     if (st.held >= 0) statueMesh[st.held].position.set(pl.x, 1.0, pl.z);
     netFrame(now, dt);
+    botFrame(dt, now);
     stepParts(dt);
     wind.time.value = now / 1000;
     stepDrift(dt, now);
@@ -4169,7 +4403,7 @@
   if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam,
+  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
