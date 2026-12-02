@@ -3444,7 +3444,7 @@
     if (net.role === 'guest') return;
     if (net.role !== 'host') { net.role = 'host'; net.acks = {}; net.handled = {}; net.lastJson = ''; net.colors = {}; }
     publish(); updateMp();
-    showInvite();
+    showNotes('mp');
   }
   function hostTick() {
     if (!L || !$('veil').hidden) return;
@@ -4009,11 +4009,17 @@
       h += '<div class="mprow">';
       if (!WEB) h += '<p class="dim">To bring a friend in with nothing but a QR code, both of you play on the web: <span class="link">https://nvmsocool.github.io/riddle-gardens/</span></p>';
       if (!net.room && !WEB) h += '<p class="dim">This view cannot reach the live room, so playing together is off here.</p>';
-      else if (net.role === 'host') h += '<button class="primary" type="button" data-mp="invite">Show the QR code</button><button class="quiet" type="button" data-mp="leave">Stop sharing this garden</button>';
+      else if (net.role === 'host') {
+        h += '<p class="dim">Your garden is open. Send the link, or show the code to someone beside you. Keep this page open while they play.</p>' +
+          '<p class="dim link" id="roomLink">' + inviteUrl() + '</p>' +
+          '<button class="primary" type="button" data-mp="copy">Copy room link</button>' +
+          '<button class="primary" type="button" data-mp="invite">Show QR code</button>' +
+          '<button class="quiet" type="button" data-mp="leave">Stop hosting</button>';
+      }
       else if (net.role === 'guest') h += '<button class="quiet" type="button" data-mp="leave">Leave the shared garden</button>';
       else {
         for (const p of openGames()) h += '<button class="primary" type="button" data-mp="join" data-peer="' + String(p.peer).replace(/[^a-z0-9-]/gi, '') + '">Join Garden #' + p.presence.g.seed + '</button>';
-        h += '<button class="primary" type="button" data-mp="invite">Invite players with a QR code</button>';
+        h += '<button class="primary" type="button" data-mp="host">Host multiplayer</button>';
       }
       h += '</div>';
     } else if (view === 'garden') {
@@ -4031,7 +4037,7 @@
     } else {
       const item = (v, name, note) => '<button class="menuitem" type="button" data-view="' + v + '"><b>' + name + '</b><small>' + note + '</small></button>';
       h += '<div class="menu">' +
-        item('mp', 'Play together', net.status || 'Invite friends with a QR code') +
+        item('mp', 'Play together', net.status || 'Host multiplayer') +
         item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
         item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) +
         item('dev', 'Dev tools', 'Spawn AI gardeners') + '</div>';
@@ -4191,8 +4197,15 @@
     if (v) { showNotes(v.dataset.view); return; }
     const b = e.target.closest('button[data-mp]');
     if (!b) return;
+    if (b.dataset.mp === 'copy') {
+      const url = inviteUrl(), done = () => toast('Room link copied.');
+      const pick = () => { const r = document.createRange(); r.selectNodeContents($('roomLink')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); toast('Link selected. Copy it from here.'); };
+      try { navigator.clipboard.writeText(url).then(done, pick); } catch (err) { pick(); }
+      return;
+    }
     $('notes').hidden = true;
-    if (b.dataset.mp === 'invite') hostGame();
+    if (b.dataset.mp === 'host') hostGame();
+    else if (b.dataset.mp === 'invite') showInvite();
     else if (b.dataset.mp === 'leave') leaveGame(net.role === 'host' ? 'You stopped sharing this garden.' : 'You left the shared garden.');
     else if (b.dataset.mp === 'join') { const p = openGames().find((q) => q.peer === b.dataset.peer); if (p) joinGame(p.peer); }
   });
