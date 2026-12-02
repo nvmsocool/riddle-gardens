@@ -2052,7 +2052,8 @@
 
   // A saying for the garden gate, put together from the seed: a sentence shape, then words to fill it.
   function zenSaying(seed) {
-    const R = C.makeRng(C.mix(seed, 0x2e11, 9));
+    const R = C.makeRng(C.mix(C.mix(seed, 0x2e11, 9), Math.imul(seed, 0x9E3779B1), seed >>> 3));
+    for (let i = 0; i < 4; i++) R.r();
     const one = (list, not) => { let w = R.pick(list); for (let i = 0; i < 6 && w === not; i++) w = R.pick(list); return w; };
     const N = ['stone', 'hedge', 'gate', 'key', 'moss', 'pond', 'seed', 'bell', 'path', 'sign', 'root', 'lantern', 'shadow', 'wind', 'statue', 'leaf', 'well', 'stream'];
     const AB = ['patience', 'stillness', 'the answer', 'the way', 'silence', 'harmony', 'the question', 'nothing at all', 'its own place'];
