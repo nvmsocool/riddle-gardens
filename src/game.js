@@ -696,16 +696,46 @@
   // Seeds and leaves riding the breeze. Each keeps its own place in the world; one that leaves the
   // box around the camera comes back in on the far side.
   let drift = null;
+  // Depth: each one has a nearness from 0 to 1. A nearer one moves up to half as fast again, is a
+  // little bigger, and is drawn softer, as if out of focus close to the lens.
   function buildDrift() {
     if (drift) drift.mesh.material.dispose();
-    const d = th.drift, n = d.n, items = [];
-    const mesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.5, 6), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }), n);
+    const d = th.drift, n = d.n, items = [], blur = new Float32Array(n);
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const material = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: [
+        'attribute float aBlur; varying vec2 vUv; varying float vBlur; varying vec3 vCol;',
+        'void main() {',
+        '  vUv = uv; vBlur = aBlur; vCol = vec3(1.0);',
+        '  #ifdef USE_INSTANCING_COLOR',
+        '    vCol = instanceColor;',
+        '  #endif',
+        '  vec4 p = vec4(position, 1.0);',
+        '  #ifdef USE_INSTANCING',
+        '    p = instanceMatrix * p;',
+        '  #endif',
+        '  gl_Position = projectionMatrix * modelViewMatrix * p;',
+        '}'].join('\n'),
+      fragmentShader: [
+        'varying vec2 vUv; varying float vBlur; varying vec3 vCol;',
+        'void main() {',
+        '  float r = length(vUv - 0.5) * 2.0;',
+        '  float soft = mix(0.14, 1.0, vBlur);',
+        '  float a = (1.0 - smoothstep(1.0 - soft, 1.0, r)) * mix(0.9, 0.55, vBlur);',
+        '  if (a < 0.01) discard;',
+        '  gl_FragColor = vec4(vCol, a);',
+        '}'].join('\n'),
+    });
+    const mesh = new THREE.InstancedMesh(geo, material, n);
     const leafCols = [th.leaf, th.hedgeLight, th.acc[d.tint]], c = new THREE.Color();
     for (let i = 0; i < n; i++) {
-      const leaf = Math.random() < d.leaf;
-      items.push({ x: rnd(-14, 14), y: rnd(0.4, 2.6), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: rnd(0.7, 1.3) * d.speed, leaf, size: d.size * rnd(0.7, 1.3) * (leaf ? 1.5 : 1) });
+      const leaf = Math.random() < d.leaf, near = Math.random();
+      blur[i] = near;
+      items.push({ x: rnd(-14, 14), y: rnd(0.4, 2.6), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: d.speed * (1 + 0.5 * near), leaf, size: d.size * rnd(0.8, 1.2) * (leaf ? 1.5 : 1) * (1 + 0.9 * near) });
       mesh.setColorAt(i, c.setHex(leaf ? leafCols[i % 3] : 0xfffbea));
     }
+    geo.setAttribute('aBlur', new THREE.InstancedBufferAttribute(blur, 1));
     mesh.frustumCulled = false; mesh.renderOrder = 3;
     world.add(mesh);
     drift = { mesh, items, dummy: new THREE.Object3D() };
