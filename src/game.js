@@ -8,6 +8,11 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage may be blocked */ } },
   };
 
+  // Kept for this tab only, so a reload can pick up where it was.
+  const session = {
+    get(k) { try { const v = sessionStorage.getItem(k); return v == null ? null : JSON.parse(v); } catch (e) { return null; } },
+    set(k, v) { try { if (v == null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage may be blocked */ } },
+  };
   const randomSeed = () => 1 + Math.floor(Math.random() * 999999);
   // A garden link reads #garden-<seed>-<plots>; the plot count is optional and falls back to the setting.
   const hashMatch = () => /^#garden-(\d{1,7})(?:-([1-4]))?$/.exec(location.hash);
@@ -24,7 +29,7 @@
   const net = {
     room: null, me: null, role: 'solo', host: null, peers: [], others: new Map(),
     seq: 0, lastSeq: -1, lastJson: '', lastPos: '', lastPub: 0, lastSweep: 0, lastApplied: false,
-    reqId: 0, pending: 0, pendingAt: 0, handled: {}, acks: {}, declined: {}, gone: {}, loading: false, hostGone: 0,
+    reqId: 0, pending: 0, pendingAt: 0, handled: {}, acks: {}, declined: {}, gone: {}, loading: false, hostGone: 0, linkLost: 0,
     autoJoin: '', opening: false, joinFailed: '', colors: {}, fxN: 0, seen: {},
   };
   const WALL_H = 0.5, PR = 0.27;
@@ -41,6 +46,8 @@
   // ---------- three.js scene ----------
   const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  // Checking every shader for errors makes the page wait on the GPU each time one is built.
+  renderer.debug.checkShaderErrors = false;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x86b871);
   const cam = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
@@ -61,12 +68,17 @@
       'uniform sampler2D tDiffuse; uniform float focus; uniform vec2 px; uniform float maxR; varying vec2 vUv;',
       'void main(){',
       '  float r = smoothstep(0.13, 0.5, abs(vUv.y - focus)) * maxR;',
-      '  vec3 acc = texture2D(tDiffuse, vUv).rgb; float w = 1.0;',
-      '  for (int i = 0; i < 18; i++) {',
-      '    float a = float(i) * 2.39996, rad = sqrt((float(i) + 0.5) / 18.0) * r;',
-      '    acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * rad * px).rgb; w += 1.0;',
+      // In the sharp band there is nothing to blur, so the 18 extra reads are skipped there.
+      '  vec3 c = texture2D(tDiffuse, vUv).rgb;',
+      '  if (r > 0.3) {',
+      '    vec3 acc = c; float w = 1.0;',
+      '    for (int i = 0; i < 18; i++) {',
+      '      float a = float(i) * 2.39996, rad = sqrt((float(i) + 0.5) / 18.0) * r;',
+      '      acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * rad * px).rgb; w += 1.0;',
+      '    }',
+      '    c = acc / w;',
       '  }',
-      '  vec3 c = acc / w; float l = dot(c, vec3(0.299, 0.587, 0.114));',
+      '  float l = dot(c, vec3(0.299, 0.587, 0.114));',
       '  gl_FragColor = vec4(mix(vec3(l), c, 1.14), 1.0);',
       '}'].join('\n'),
     depthTest: false, depthWrite: false,
@@ -189,19 +201,45 @@
   function sball(r, color, x, y, z, sy, sway) {
     inst('s' + [r, color, sway].join(), () => new THREE.SphereGeometry(r, 8, 6), () => mat(color, sway ? { sway } : undefined), x, y, z, 1, sy || 1, 1);
   }
+  // Each batch is cut into square chunks of the map, and each chunk gets a bounding sphere around its
+  // own instances, so the camera skips the chunks it cannot see. (three r128 never culls an InstancedMesh
+  // by itself: it would only know the bounds of one instance.) The chunks share the batch's buffers.
+  const CHUNK = 10;
   function flushBatches() {
     const dummy = new THREE.Object3D();
     batches.forEach((b) => {
-      const n = b.items.length / 7, mesh = new THREE.InstancedMesh(b.geo(), b.material(), n);
-      for (let i = 0; i < n; i++) {
-        const k = i * 7;
-        dummy.position.set(b.items[k], b.items[k + 1], b.items[k + 2]);
-        dummy.scale.set(b.items[k + 3], b.items[k + 4], b.items[k + 5]);
-        dummy.rotation.y = b.items[k + 6];
-        dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+      const base = b.geo(), material = b.material(), total = b.items.length / 7;
+      if (!base.boundingSphere) base.computeBoundingSphere();
+      const reach = base.boundingSphere.center.length() + base.boundingSphere.radius;
+      const groups = new Map();
+      for (let i = 0; i < total; i++) {
+        const k = i * 7, key = total < 48 ? 0 : Math.floor(b.items[k] / CHUNK) * 1000 + Math.floor(b.items[k + 2] / CHUNK);
+        let g = groups.get(key);
+        if (!g) { g = []; groups.set(key, g); }
+        g.push(k);
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      world.add(mesh);
+      groups.forEach((list) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setIndex(base.index);
+        for (const name of Object.keys(base.attributes)) geo.setAttribute(name, base.attributes[name]);
+        const mesh = new THREE.InstancedMesh(geo, material, list.length);
+        let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, big = 0;
+        list.forEach((k, i) => {
+          const it = b.items;
+          dummy.position.set(it[k], it[k + 1], it[k + 2]);
+          dummy.scale.set(it[k + 3], it[k + 4], it[k + 5]);
+          dummy.rotation.y = it[k + 6];
+          dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+          x0 = Math.min(x0, it[k]); x1 = Math.max(x1, it[k]); y0 = Math.min(y0, it[k + 1]); y1 = Math.max(y1, it[k + 1]); z0 = Math.min(z0, it[k + 2]); z1 = Math.max(z1, it[k + 2]);
+          big = Math.max(big, Math.abs(it[k + 3]), Math.abs(it[k + 4]), Math.abs(it[k + 5]));
+        });
+        // Room for the size of one instance and for plants bending in the wind.
+        const c = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+        geo.boundingSphere = new THREE.Sphere(c, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + reach * big + 1);
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = true;
+        world.add(mesh);
+      });
     });
   }
 
@@ -1717,74 +1755,232 @@
   const joinId = WEB ? ((/[?&]j=([A-Za-z0-9_-]{4,64})/.exec(location.search) || [])[1] || '') : '';
   const inviteUrl = () => (WEB && net.me ? location.origin + location.pathname + '?j=' + net.me : ARTIFACT_URL);
 
-  // A stand-in for the platform room with the two calls the game uses: presence(patch) and onPeers(fn).
-  // Star shaped: guests send their presence to the host, the host sends everyone the whole table.
+  // A stand-in for the platform room with the calls the game uses: presence(patch) and onPeers(fn).
+  // Star shaped: guests send their presence to the host, the host sends everyone the table of presences.
+  //
+  // It mends itself. Each page keeps its peer name for the life of the tab (sessionStorage), so a host
+  // that reloads takes back the same name and its invite link still works, and a guest who comes back
+  // is the same gardener to the host. A guest pings the host every 2 s and the host answers each ping
+  // at once; a link that is quiet for 8 s is dropped and made again. The broker link (which new links
+  // need) is retried as long as the page is open. Nothing is given up while the page is open: the game
+  // decides when a lost host has been gone too long.
+  //
+  // room.linked is false while a guest has no working link to the host. room.left(peer) is true once a
+  // peer said goodbye on purpose, so the host can let go of their things at once.
+  const PING_MS = 2000, QUIET_MS = 8000, HOST_QUIET_MS = 20000;
+  function sessionId(key) {
+    let id = '';
+    try { id = sessionStorage.getItem(key) || ''; } catch (e) { /* storage may be blocked */ }
+    if (!/^rg[a-z0-9]{12,30}$/.test(id)) {
+      id = 'rg';
+      while (id.length < 22) id += Math.random().toString(36).slice(2);
+      id = id.slice(0, 22);
+      try { sessionStorage.setItem(key, id); } catch (e) { /* storage may be blocked */ }
+    }
+    return id;
+  }
   function webRoom(hostId) {
     return new Promise((resolve, reject) => {
       if (typeof window.Peer !== 'function') { reject(new Error('no peer library')); return; }
-      const hosting = !hostId, mine = {}, table = {}, conns = new Map();
-      let myId = '', up = null, handler = null, errFn = null, dirty = false, timer = 0, dead = false, ready = false;
-      const peer = new window.Peer();
+      const hosting = !hostId, idKey = hosting ? 'rg.hostId' : 'rg.guestId';
+      const mine = {}, table = {}, conns = new Map(), dirtyIds = new Set(), left = new Set();
+      let myId = sessionId(idKey), peer = null, up = null, upAt = 0, upHeard = 0, upSent = 0;
+      let handler = null, errFn = null, timer = 0, dead = false, ready = false, idTries = 0;
+      let nextTry = 0, backoff = 500, linked = false, lastFail = '';
+      const now = () => performance.now();
       const emit = () => {
         if (!handler || dead) return;
         handler({ peers: Object.keys(table).map((id) => ({ peer: id, sameTab: id === myId, isMe: id === myId, presence: table[id] })) });
       };
+      const send = (c, msg) => { if (c && c.open) { try { c.send(msg); c.rgSent = now(); } catch (e) { /* the link is closing */ } } };
+      // Host: send each guest the presences that changed since last time. Guest: send mine to the host.
       const flush = () => {
         timer = 0;
-        if (!dirty || dead) return;
-        dirty = false;
-        table[myId] = Object.assign({}, mine);
-        if (hosting) { const msg = { t: 's', peers: table }; conns.forEach((c) => { if (c.open) c.send(msg); }); }
-        else if (up && up.open) up.send({ t: 'p', presence: mine });
+        if (dead) return;
+        if (dirtyIds.has(myId)) table[myId] = Object.assign({}, mine);
+        if (hosting && dirtyIds.size) {
+          const set = {}, del = [];
+          dirtyIds.forEach((id) => { if (table[id]) set[id] = table[id]; else del.push(id); });
+          conns.forEach((c, id) => {
+            if (!c.rgFull) return;
+            const s = {};
+            let any = del.length > 0;
+            for (const k of Object.keys(set)) if (k !== id) { s[k] = set[k]; any = true; }
+            if (any) send(c, { t: 'd', set: s, del });
+          });
+        } else if (!hosting && dirtyIds.has(myId) && up && up.open) { send(up, { t: 'p', presence: mine }); upSent = now(); }
+        dirtyIds.clear();
         emit();
       };
-      const touch = () => { dirty = true; if (!timer) timer = setTimeout(flush, 80); };
-      const fail = (message) => {
+      const touch = (id) => { dirtyIds.add(id || myId); if (!timer) timer = setTimeout(flush, 80); };
+      const giveUp = (message) => {
         if (dead) return;
-        if (!ready) { dead = true; try { peer.destroy(); } catch (e) { /* already gone */ } reject(new Error(message)); return; }
         dead = true;
-        try { peer.destroy(); } catch (e) { /* already gone */ }
-        if (errFn) errFn({ code: 'upstream_error', message });
+        clearInterval(beat);
+        try { if (peer) peer.destroy(); } catch (e) { /* already gone */ }
+        if (!ready) reject(new Error(message)); else if (errFn) errFn({ code: 'upstream_error', message });
       };
+
+      // --- the broker ---
+      function newPeer() {
+        if (dead) return;
+        const p = new window.Peer(myId);
+        peer = p;
+        p.on('open', (id) => {
+          if (p !== peer) return;
+          myId = id; idTries = 0; backoff = 500; nextTry = 0;
+          if (!table[myId]) table[myId] = Object.assign({}, mine);
+          if (hosting && !ready) { ready = true; resolve(room); }
+          tick();
+        });
+        p.on('connection', (c) => { if (p === peer) accept(c); });
+        p.on('disconnected', () => { if (p === peer && !dead) nextTry = Math.min(nextTry, now() + 500); });
+        p.on('close', () => { if (p === peer && !dead) setTimeout(() => { if (p === peer && !dead) newPeer(); }, 1000); });
+        p.on('error', (e) => {
+          if (p !== peer || dead) return;
+          const type = (e && e.type) || 'error';
+          lastFail = type;
+          if (type === 'browser-incompatible') { giveUp(type); return; }
+          if (type === 'unavailable-id') {
+            // Usually this page's own name, still held for a while after a reload. Wait for it; in the end take a new one.
+            idTries++;
+            if (idTries > (hosting ? 40 : 6)) {
+              try { sessionStorage.removeItem(idKey); } catch (err) { /* storage may be blocked */ }
+              const old = myId;
+              myId = sessionId(idKey);
+              delete table[old];
+            }
+            try { p.destroy(); } catch (err) { /* already gone */ }
+            peer = null;
+            setTimeout(newPeer, 2000);
+            return;
+          }
+          if (type === 'peer-unavailable' && !hosting) { dropUp(); }
+          // Anything else (network, server, socket) is mended by tick().
+        });
+      }
+
+      // --- host side ---
+      function accept(c) {
+        const old = conns.get(c.peer);
+        if (!old && conns.size >= 7) { try { c.close(); } catch (e) { /* nothing to close */ } return; }
+        if (old && old !== c) { try { old.close(); } catch (e) { /* already closed */ } }
+        conns.set(c.peer, c);
+        left.delete(c.peer);
+        c.rgHeard = now(); c.rgSent = now();
+        const drop = () => {
+          if (conns.get(c.peer) !== c) return;
+          conns.delete(c.peer); delete table[c.peer]; touch(c.peer);
+        };
+        c.on('open', () => {
+          if (conns.get(c.peer) !== c) return;
+          table[myId] = Object.assign({}, mine);
+          c.rgFull = true; c.rgHeard = now();
+          send(c, { t: 's', peers: table });
+        });
+        c.on('data', (d) => {
+          if (conns.get(c.peer) !== c || !d) return;
+          c.rgHeard = now();
+          if (d.t === 'k') send(c, { t: 'k' });
+          else if (d.t === 'p' && d.presence && typeof d.presence === 'object') { table[c.peer] = d.presence; touch(c.peer); }
+          else if (d.t === 'bye') { left.add(c.peer); drop(); try { c.close(); } catch (e) { /* already closed */ } }
+        });
+        c.on('close', drop);
+        c.on('error', drop);
+      }
+
+      // --- guest side ---
+      function link() {
+        dropUp(true);
+        const c = peer.connect(hostId, { reliable: true, serialization: 'json' });
+        up = c; upAt = now(); upHeard = now(); upSent = now();
+        c.on('open', () => {
+          if (up !== c) return;
+          upHeard = now();
+          send(c, { t: 'p', presence: mine }); upSent = now();
+        });
+        c.on('data', (d) => {
+          if (up !== c || !d) return;
+          upHeard = now();
+          if (d.t === 's' && d.peers && typeof d.peers === 'object') {
+            for (const k of Object.keys(table)) delete table[k];
+            for (const id of Object.keys(d.peers).slice(0, 12)) if (d.peers[id] && typeof d.peers[id] === 'object') table[id] = d.peers[id];
+            setLinked(true);
+          } else if (d.t === 'd' && linked) {
+            if (d.set && typeof d.set === 'object') for (const id of Object.keys(d.set).slice(0, 12)) if (d.set[id] && typeof d.set[id] === 'object' && id !== myId) table[id] = d.set[id];
+            if (Array.isArray(d.del)) for (const id of d.del.slice(0, 12)) if (id !== myId && typeof id === 'string') delete table[id];
+          } else if (d.t === 'bye') { left.add(hostId); delete table[hostId]; dropUp(); }
+          else return;
+          table[myId] = Object.assign({}, mine);
+          emit();
+        });
+        c.on('close', () => { if (up === c) dropUp(); });
+        c.on('error', () => { if (up === c) dropUp(); });
+      }
+      function dropUp(quiet) {
+        const c = up;
+        up = null;
+        if (c) { try { c.close(); } catch (e) { /* already closed */ } }
+        if (!quiet) { setLinked(false); nextTry = Math.max(nextTry, now() + backoff); backoff = Math.min(5000, backoff * 2); }
+      }
+      function setLinked(v) {
+        if (linked === v) return;
+        linked = v;
+        if (v) { backoff = 500; if (!ready) { ready = true; resolve(room); } }
+        emit();
+      }
+
+      // Runs every second, and at once when the page comes back to the front or online.
+      function tick() {
+        if (dead) return;
+        const t = now();
+        if (!peer) return;                       // a new one is on its way
+        if (peer.destroyed) { peer = null; newPeer(); return; }
+        if (peer.disconnected) {
+          if (t >= nextTry) { nextTry = t + backoff; backoff = Math.min(5000, backoff * 2); try { peer.reconnect(); } catch (e) { /* tried again later */ } }
+          if (hosting) return;
+        }
+        if (hosting) {
+          conns.forEach((c) => { if (c.open && t - c.rgHeard > HOST_QUIET_MS) { try { c.close(); } catch (e) { /* already closed */ } } });
+          return;
+        }
+        if (up && up.open) {
+          if (t - upHeard > QUIET_MS) { dropUp(); return; }
+          if (t - upSent > PING_MS) { send(up, { t: 'k' }); upSent = t; }
+        } else if (up && t - upAt > 6000) dropUp();
+        else if (!up && !peer.disconnected && peer.open && t >= nextTry) link();
+      }
+      const beat = setInterval(tick, 1000);
+      const kick = () => { if (document.visibilityState !== 'hidden') { nextTry = 0; backoff = 500; tick(); } };
+      document.addEventListener('visibilitychange', kick);
+      window.addEventListener('online', kick);
+
       const room = {
         get id() { return myId; },
+        get linked() { return hosting || linked; },
+        left(id) { return left.has(id); },
         presence(patch) {
           for (const k of Object.keys(patch)) { if (patch[k] === null) delete mine[k]; else mine[k] = patch[k]; }
           touch();
           return Promise.resolve();
         },
         onPeers(fn, onErr) { handler = fn; errFn = onErr || null; touch(); return () => { handler = null; }; },
-        close() { dead = true; clearTimeout(timer); try { peer.destroy(); } catch (e) { /* already gone */ } },
+        // Leaving on purpose: send what is pending and say goodbye, then hang up.
+        close() {
+          if (dead) return;
+          clearTimeout(timer); flush();
+          if (hosting) conns.forEach((c) => send(c, { t: 'bye' })); else send(up, { t: 'bye' });
+          dead = true;
+          clearInterval(beat);
+          document.removeEventListener('visibilitychange', kick);
+          window.removeEventListener('online', kick);
+          const p = peer;
+          setTimeout(() => { try { if (p) p.destroy(); } catch (e) { /* already gone */ } }, 300);
+        },
       };
-      peer.on('open', (id) => {
-        myId = id; table[id] = {};
-        if (hosting) { ready = true; resolve(room); return; }
-        up = peer.connect(hostId, { reliable: true });
-        setTimeout(() => { if (!ready) fail('no direct connection'); }, 10000);
-        up.on('open', () => { ready = true; resolve(room); touch(); });
-        up.on('data', (d) => {
-          if (!d || d.t !== 's' || !d.peers || typeof d.peers !== 'object') return;
-          for (const k of Object.keys(table)) delete table[k];
-          for (const id of Object.keys(d.peers).slice(0, 12)) if (d.peers[id] && typeof d.peers[id] === 'object') table[id] = d.peers[id];
-          table[myId] = Object.assign({}, mine);
-          emit();
-        });
-        up.on('close', () => { for (const k of Object.keys(table)) if (k !== myId) delete table[k]; emit(); });
-        up.on('error', () => fail('connection to the host failed'));
-      });
-      peer.on('connection', (c) => {
-        if (!hosting || conns.size >= 7) { try { c.close(); } catch (e) { /* nothing to close */ } return; }
-        conns.set(c.peer, c);
-        const drop = () => { if (conns.get(c.peer) === c) { conns.delete(c.peer); delete table[c.peer]; touch(); } };
-        c.on('open', touch);
-        c.on('data', (d) => { if (d && d.t === 'p' && d.presence && typeof d.presence === 'object') { table[c.peer] = d.presence; touch(); } });
-        c.on('close', drop);
-        c.on('error', drop);
-      });
-      // Losing the broker only stops new guests finding the host; open connections carry on.
-      peer.on('disconnected', () => { if (!dead) { try { peer.reconnect(); } catch (e) { /* retried on the next drop */ } } });
-      peer.on('error', (e) => { if (!ready || (e && (e.type === 'peer-unavailable' || e.type === 'browser-incompatible'))) fail(e && e.type ? e.type : 'error'); });
-      setTimeout(() => { if (!ready) fail('timeout'); }, 15000);
+      newPeer();
+      // The first link has a while to work; after that the room mends itself.
+      setTimeout(() => { if (!ready) giveUp(lastFail || (hosting ? 'timeout' : 'no direct connection')); }, hosting ? 90000 : 15000);
     });
   }
   function roomLost() { const was = net.role; net.room = null; if (was !== 'solo') leaveGame('The link to the other gardeners was lost.'); }
@@ -1813,7 +2009,7 @@
   function updateMp() {
     const n = gamePeers().length + 1;
     net.status = net.role === 'host' ? 'Hosting · ' + n + (n === 1 ? ' gardener' : ' gardeners')
-      : net.role === 'guest' ? 'Shared garden · ' + n + ' gardeners' : '';
+      : net.role === 'guest' ? (net.linkLost ? 'Shared garden · reconnecting to the host…' : 'Shared garden · ' + n + ' gardeners') : '';
   }
 
   function onPeers(change) {
@@ -1837,21 +2033,22 @@
     if (js === net.lastJson) return;
     net.lastJson = js; g.q = ++net.seq;
     say({ h: 1, j: null, rq: null, rd: null, g });
+    if (WEB) session.set('rg.hosting', { seed: L.id, p: L.plots, g });
   }
-  function hostGame() {
+  function hostGame(quiet) {
     if (WEB && !net.room) {
       if (net.opening) return;
       net.opening = true;
-      toast('Opening a room…');
-      webRoom('').then((room) => { net.opening = false; useRoom(room); hostGame(); })
-        .catch(() => { net.opening = false; toast('Could not open a room. Check your connection and try again.'); });
+      toast(quiet ? 'Opening your room again…' : 'Opening a room…');
+      webRoom('').then((room) => { net.opening = false; useRoom(room); hostGame(quiet); })
+        .catch(() => { net.opening = false; session.set('rg.hosting', null); toast('Could not open a room. Check your connection and try again.'); });
       return;
     }
     if (!net.room || !net.me) { toast('Playing together is not available in this view.'); return; }
     if (net.role === 'guest') return;
     if (net.role !== 'host') { net.role = 'host'; net.acks = {}; net.handled = {}; net.lastJson = ''; net.colors = {}; }
     publish(); updateMp();
-    showNotes('mp');
+    if (!quiet) showNotes('mp');
   }
   function hostTick() {
     if (!L || !$('veil').hidden) return;
@@ -1928,7 +2125,12 @@
   }
   function syncFromHost() {
     const h = net.peers.find((p) => p.peer === net.host);
-    if (!h || !h.presence || h.presence.h !== 1 || !h.presence.g) { if (!net.hostGone) net.hostGone = performance.now(); return; }
+    if (!h || !h.presence || h.presence.h !== 1 || !h.presence.g) {
+      const r = net.room, said = h && h.presence && Object.keys(h.presence).length > 0;
+      if ((r && r.left && r.left(net.host)) || (said && (!r || r.linked !== false))) { leaveGame('The host closed the shared garden. You carry on alone from here.'); return; }
+      if (!net.hostGone) net.hostGone = performance.now();
+      return;
+    }
     net.hostGone = 0;
     const g = h.presence.g;
     if (!validSeed(g.seed) || !Array.isArray(g.pos) || net.loading) return;
@@ -1971,7 +2173,8 @@
   }
   function leaveGame(msg) {
     const was = net.role, meWas = net.me, hostWas = net.host;
-    net.role = 'solo'; net.host = null; net.pending = 0; net.hostGone = 0; net.lastApplied = false; net.lastJson = '';
+    net.role = 'solo'; net.host = null; net.pending = 0; net.hostGone = 0; net.linkLost = 0; net.lastApplied = false; net.lastJson = '';
+    if (WEB) session.set('rg.hosting', null);
     say({ h: null, g: null, j: null, rq: null, rd: null });
     if (WEB && net.room) {
       net.room.close(); net.room = null; net.me = null; net.peers = []; net.autoJoin = '';
@@ -2057,7 +2260,14 @@
       if (js !== net.lastPos) { net.lastPos = js; say(p); }
     }
     if (net.pending && now - net.pendingAt > 2500) net.pending = 0;
-    if (net.role === 'guest' && net.hostGone && now - net.hostGone > 6000) { leaveGame('The host has left. You carry on alone from here.'); return; }
+    if (net.role === 'guest') {
+      // While the link is down the room keeps trying; the garden waits, for two minutes at most.
+      const down = net.room && net.room.linked === false;
+      if (down && !net.linkLost) { net.linkLost = now; toast('Lost the link to the host. Reconnecting…'); updateMp(); }
+      else if (!down && net.linkLost) { net.linkLost = 0; toast('Back with the host.'); updateMp(); }
+      if (down && now - net.linkLost > 120000) { leaveGame('The host could not be reached for two minutes. You carry on alone from here.'); return; }
+      if (!down && net.hostGone && now - net.hostGone > 6000) { leaveGame('The host has left. You carry on alone from here.'); return; }
+    }
     const live = new Set();
     for (const p of gamePeers()) {
       const pr = p.presence;
@@ -2107,7 +2317,8 @@
         if (isBot(peer)) return;
         if (here.has(peer)) { delete net.gone[peer]; return; }
         if (!net.gone[peer]) { net.gone[peer] = now; return; }
-        if (now - net.gone[peer] < 4000) return;
+        const said = net.room && net.room.left && net.room.left(peer);
+        if (!said && now - net.gone[peer] < (WEB ? 30000 : 4000)) return;
         delete net.gone[peer];
         for (const k of Object.keys(st.carry)) if (st.carry[k] === peer) { delete st.carry[k]; lost = true; }
         for (const k of Object.keys(st.ihold)) if (st.ihold[k] === peer) { putDown(Number(k), net.seen[peer]); dropped = true; }
@@ -2129,12 +2340,12 @@
       startLevel(store.get('rg.cur', 0) || randomSeed(), store.get('rg.curp', 0));
     };
     const attempt = (n) => {
-      $('veilText').textContent = 'Joining the shared garden…' + (n > 1 ? ' (try ' + n + ' of 3)' : '');
+      $('veilText').textContent = 'Joining the shared garden…' + (n > 1 ? ' (try ' + n + ' of 4)' : '');
       webRoom(joinId).then((room) => {
         useRoom(room);
         setTimeout(() => alone('The host was found but sent no garden. Ask them to keep the game open on their screen.'), 15000);
       }).catch((e) => {
-        if (n < 3) { setTimeout(() => attempt(n + 1), 1200); return; }
+        if (n < 4) { setTimeout(() => attempt(n + 1), 1200); return; }
         const t = e && e.message;
         alone(t === 'peer-unavailable' ? 'The host could not be found. Their page may be closed or asleep, or the code is from an older session.'
           : t === 'no peer library' ? 'The connection library did not load. Check your internet connection.'
@@ -2507,13 +2718,41 @@
   }
 
   // ---------- level flow ----------
+  // Gardens grow in a worker made from core.js's own script tag, so a slow seed (some take seconds)
+  // does not freeze the page, its animations or the links to other gardeners. Where a worker cannot
+  // start, the garden grows here instead. Only the latest request counts.
+  let grower = null, growerBroken = false, growing = null, growSeq = 0;
+  function grow(seedId, plots) {
+    const id = ++growSeq;
+    if (growing) { growing.reject(); growing = null; if (grower) { grower.terminate(); grower = null; } }
+    return new Promise((resolve, reject) => {
+      const here = () => setTimeout(() => { if (id === growSeq) resolve(C.generate(seedId, plots)); else reject(); }, 40);
+      if (!grower && !growerBroken) {
+        try {
+          const src = $('coreSrc').textContent + '\nself.onmessage = (e) => { let L = null; try { L = Core.generate(e.data.seed, e.data.plots); } catch (err) { L = null; } self.postMessage({ id: e.data.id, L }); };';
+          grower = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        } catch (e) { growerBroken = true; grower = null; }
+      }
+      if (!grower) { here(); return; }
+      growing = { id, resolve, reject };
+      grower.onmessage = (e) => { const g = growing; if (!g || e.data.id !== g.id) return; growing = null; g.resolve(e.data.L); };
+      grower.onerror = (e) => {
+        if (e && e.preventDefault) e.preventDefault();
+        const g = growing;
+        growing = null; growerBroken = true;
+        try { grower.terminate(); } catch (err) { /* already gone */ }
+        grower = null;
+        if (g) setTimeout(() => { if (g.id === growSeq) g.resolve(C.generate(seedId, plots)); else g.reject(); }, 40);
+      };
+      grower.postMessage({ id, seed: seedId, plots });
+    });
+  }
   function startLevel(seedId, plots) {
     plots = plots >= 1 && plots <= 4 ? plots : plotsPref();
     $('veil').hidden = false;
     $('veilText').textContent = 'Growing garden #' + seedId + ' with ' + plotWord(plots) + '…';
     $('dialog').hidden = true; $('notes').hidden = true;
-    setTimeout(() => {
-      const made = C.generate(seedId, plots);
+    grow(seedId, plots).then((made) => {
       net.loading = false;
       if (!made && net.role === 'guest') leaveGame('That garden would not grow here.');
       if (!made) { $('veilText').textContent = 'Seed ' + seedId + ' would not grow. Tap for another.'; $('veil').onclick = () => { $('veil').onclick = null; startLevel(randomSeed()); }; return; }
@@ -2535,6 +2774,16 @@
       camX = pl.x; camZ = pl.z;
       $('veil').hidden = true;
       if (net.role === 'guest') { toast('You joined Garden #' + seedId + '.'); syncFromHost(); return; }
+      if (resume && resume.seed === seedId && resume.p === plots) {
+        const g = resume.g;
+        resume = null;
+        if (g && Array.isArray(g.pos)) {
+          applyShared(g);
+          if (Number.isInteger(g.hh) && g.hh >= 0 && st.pos[g.hh] === -1 && st.carry[g.hh] === undefined) { st.held = g.hh; refresh(); }
+        }
+        hostGame(true);
+        return;
+      }
       if (net.joinFailed) {
         const why = net.joinFailed;
         net.joinFailed = '';
@@ -2546,7 +2795,7 @@
         return;
       }
       showDialog('Garden #' + seedId, '<p class="saying">' + zenSaying(seedId) + '</p>', 'Step in');
-    }, 40);
+    }, () => { /* a newer garden was asked for */ });
   }
 
   // ---------- input ----------
@@ -2738,8 +2987,23 @@
 
   // ---------- frame loop ----------
   let last = 0;
+  // A device that cannot keep up draws fewer pixels: after about two seconds' worth of slow frames
+  // (under ~40 a second) the pixel ratio steps down a quarter, but never below 1. Long pauses
+  // (a hidden tab, a garden being built) do not count.
+  let slowMs = 0;
+  function pace(ms) {
+    if (!(ms > 0) || ms > 250 || document.hidden) return;
+    if (ms > 25) slowMs += ms; else slowMs = Math.max(0, slowMs - ms * 0.5);
+    if (slowMs < 2000) return;
+    slowMs = 0;
+    const r = renderer.getPixelRatio();
+    if (r <= 1) return;
+    renderer.setPixelRatio(Math.max(1, r - 0.25));
+    resize();
+  }
   function frame(now) {
     requestAnimationFrame(frame);
+    if (last && L && $('veil').hidden) pace(now - last);
     const dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
     if (!L) return;
@@ -2858,14 +3122,18 @@
   try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('portrait').catch(() => {}); } catch (e) { /* not supported here */ }
   resize();
   requestAnimationFrame(frame);
+  // A host that reloads its page opens the same room again with the garden as it was.
+  let resume = WEB && !joinId ? session.get('rg.hosting') : null;
+  if (resume && !(validSeed(resume.seed) && resume.p >= 1 && resume.p <= 4)) resume = null;
   if (!joinId) {
-    if (hashSeed()) startLevel(hashSeed(), hashPlots());
+    if (resume) startLevel(resume.seed, resume.p);
+    else if (hashSeed()) startLevel(hashSeed(), hashPlots());
     else if (store.get('rg.cur', 0)) startLevel(store.get('rg.cur', 0), store.get('rg.curp', 0));
     else startLevel(randomSeed());
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
+  window.__rg = { renderer, scene, get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {

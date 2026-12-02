@@ -1,0 +1,200 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Riddle Gardens network tests</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 12px; background: #f4f1e6; color: #223; }
+  #frames { display: flex; gap: 8px; flex-wrap: wrap; }
+  iframe { width: 360px; height: 480px; border: 1px solid #998; background: #fff; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; margin-top: 8px; }
+  .pass { color: #1b6b2a; } .fail { color: #a3271b; font-weight: 700; }
+</style></head>
+<body>
+<p>Runs the shared-play tests in two iframes over a fake PeerJS. Choose tests with #name,name or run all.</p>
+<div id="frames"></div>
+<div id="log"></div>
+<script>
+'use strict';
+// Every test opens fresh pages of net-test.html (the game built with test/fake-peer.js in place of PeerJS).
+const frames = document.getElementById('frames'), logEl = document.getElementById('log');
+const log = (s, cls) => { const d = document.createElement('div'); d.textContent = s; if (cls) d.className = cls; logEl.appendChild(d); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, what) {
+  const t0 = performance.now();
+  while (performance.now() - t0 < ms) { try { if (fn()) return true; } catch (e) { /* page not ready */ } await wait(100); }
+  throw new Error('timed out after ' + ms + ' ms waiting for ' + what);
+}
+function open(url) {
+  return new Promise((resolve) => {
+    const f = document.createElement('iframe');
+    f.src = url;
+    f.onload = () => resolve(f);
+    frames.appendChild(f);
+  });
+}
+const rg = (f) => f.contentWindow.__rg;
+const ready = (f) => rg(f) && rg(f).level && f.contentWindow.document.getElementById('veil').hidden;
+const calm = (f) => { const d = f.contentWindow.document; d.getElementById('dialog').hidden = true; d.getElementById('notes').hidden = true; };
+function clear() { frames.innerHTML = ''; try { sessionStorage.clear(); } catch (e) { /* fine */ } }
+
+async function startHost(seed, plots) {
+  const h = await open('net-test.html#garden-' + (seed || 4242) + '-' + (plots || 2));
+  await until(() => ready(h), 20000, 'the host garden');
+  calm(h);
+  rg(h).hostGame();
+  await until(() => rg(h).net.role === 'host' && rg(h).net.me, 8000, 'the host room');
+  calm(h);
+  return h;
+}
+async function startGuest(h) {
+  const g = await open('net-test.html?j=' + rg(h).net.me);
+  await until(() => ready(g) && rg(g).net.role === 'guest' && rg(g).level.id === rg(h).level.id, 20000, 'the guest to join');
+  calm(g);
+  await until(() => guestSeen(h, g), 5000, 'the host to see the guest');
+  return g;
+}
+const guestSeen = (h, g) => rg(h).net.peers.some((p) => p.peer === rg(g).net.me && p.presence && p.presence.j === rg(h).net.me);
+// A change on the host that the guest can see: the host takes an item into its hand.
+function hostChange(h) {
+  const r = rg(h), i = r.items.findIndex((it, k) => r.state.ihold[k] !== 'host');
+  r.give(r.items[i].kind, r.items[i].ref);
+  return i;
+}
+const guestSees = (g, i) => rg(g).state.ihold[i] === 'host';
+
+const TESTS = {
+  // A dropped link comes back by itself, and the guest stays in the shared garden.
+  async drop() {
+    const h = await startHost(), g = await startGuest(h);
+    const id = rg(g).net.me;
+    g.contentWindow.__fake.dropAll();
+    await wait(7000);
+    if (rg(g).net.role !== 'guest') throw new Error('the guest left the garden after the link dropped');
+    await until(() => guestSeen(h, g), 8000, 'the guest to be back with the host');
+    if (rg(g).net.me !== id) throw new Error('the guest came back under a new name');
+    const i = hostChange(h);
+    await until(() => guestSees(g, i), 5000, 'a host change to reach the guest');
+  },
+  // A link that goes quiet without closing is noticed and replaced.
+  async stall() {
+    const h = await startHost(), g = await startGuest(h);
+    g.contentWindow.__fake.stall();
+    await wait(500);
+    const i = hostChange(h);
+    await until(() => guestSees(g, i), 20000, 'a host change to reach the guest after the link went quiet');
+    if (rg(g).net.role !== 'guest') throw new Error('the guest left the garden');
+  },
+  // The host reloads its page: it hosts again under the same name, with the garden as it was, and the guest returns.
+  async hostReload() {
+    const h = await startHost(), g = await startGuest(h);
+    const id = rg(h).net.me, i = hostChange(h);
+    await until(() => guestSees(g, i), 5000, 'the change to reach the guest');
+    await wait(1200);
+    h.contentWindow.location.reload();
+    await wait(300);
+    await until(() => ready(h) && rg(h).net.role === 'host', 25000, 'the reloaded host to host again');
+    if (rg(h).net.me !== id) throw new Error('the host came back under a new name: ' + rg(h).net.me + ' not ' + id);
+    if (rg(h).state.ihold[i] !== 'host') throw new Error('the host lost the garden state on reload');
+    await until(() => guestSeen(h, g), 15000, 'the guest to reconnect to the reloaded host');
+    if (rg(g).net.role !== 'guest') throw new Error('the guest left the garden');
+  },
+  // The host loses its network for a while. Its broker link and its guests come back when the network does.
+  async hostOffline() {
+    const h = await startHost(), g = await startGuest(h);
+    h.contentWindow.__fake.offline(9000);
+    await wait(9500);
+    await until(() => guestSeen(h, g) && rg(g).net.role === 'guest', 20000, 'the guest to be back with the host');
+    const g2 = await startGuest(h);
+    if (!g2) throw new Error('a new guest could not join');
+  },
+  // A guest who drops out for a while keeps the statue in their arms when they come back.
+  async keepHeld() {
+    const h = await startHost(), g = await startGuest(h);
+    const r = rg(h), gid = rg(g).net.me, q = 0;
+    r.state.pos = r.state.pos.slice(); r.state.pos[q] = -1; r.state.carry[q] = gid;
+    hostChange(h);   // refreshes, so the host shares the new state
+    await until(() => rg(g).state.held === q, 5000, 'the guest to hold the statue');
+    g.contentWindow.__fake.offline(9000);
+    await wait(9500);
+    await until(() => guestSeen(h, g), 20000, 'the guest to be back with the host');
+    await wait(1500);
+    if (r.state.carry[q] !== gid) throw new Error('the host took the statue back from the guest');
+    if (rg(g).state.held !== q) throw new Error('the guest no longer holds the statue');
+  },
+  // The host stops hosting on purpose: the guest goes on alone straight away.
+  async stopHosting() {
+    const h = await startHost(), g = await startGuest(h);
+    rg(h).leaveGame();
+    await until(() => rg(g).net.role === 'solo', 4000, 'the guest to go on alone');
+  },
+  // Traffic: while a guest walks about and the garden stands still, the host does not resend the garden.
+  async traffic() {
+    const h = await startHost(855167, 4), g = await startGuest(h);
+    await wait(1000);
+    const gw = g.contentWindow, t0 = performance.now(), base = h.contentWindow.__fake.bytes;
+    while (performance.now() - t0 < 4000) { rg(g).pl.x += 0.05 * Math.sin(performance.now() / 200); await wait(30); }
+    const rate = (h.contentWindow.__fake.bytes - base) / 4;
+    log('  host sent ' + rate.toFixed(0) + ' bytes/s');
+    if (rate > 1200) throw new Error('the host sends ' + rate.toFixed(0) + ' bytes a second while only a guest walks');
+  },
+  // A big garden only draws what the camera can see.
+  async drawLoad() {
+    const h = await open('net-test.html#garden-855167-4');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    await wait(500);
+    const info = rg(h).renderer.info;
+    info.autoReset = false; info.reset();
+    await new Promise((r) => h.contentWindow.requestAnimationFrame(() => h.contentWindow.requestAnimationFrame(r)));
+    info.autoReset = true;
+    const tris = info.render.triangles / 2;
+    log('  ' + Math.round(tris) + ' triangles a frame, ' + info.render.calls / 2 + ' draw calls');
+    if (tris > 120000) throw new Error('a frame draws ' + Math.round(tris) + ' triangles');
+  },
+  // On a device that cannot keep up, the game draws fewer pixels until it can.
+  async slowDevice() {
+    const h = await open('net-test.html#garden-4242-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const w = h.contentWindow, r0 = rg(h).renderer.getPixelRatio();
+    let slow = true;
+    const burn = () => { if (!slow) return; const t = performance.now(); while (performance.now() - t < 40) { /* a slow phone */ } w.requestAnimationFrame(burn); };
+    w.requestAnimationFrame(burn);
+    try { await until(() => rg(h).renderer.getPixelRatio() < r0, 12000, 'the pixel ratio to drop from ' + r0); }
+    finally { slow = false; }
+    log('  pixel ratio ' + r0 + ' -> ' + rg(h).renderer.getPixelRatio());
+  },
+  // Growing a slow garden does not freeze the page.
+  async genFreeze() {
+    const h = await open('net-test.html#garden-4242-1');
+    await until(() => ready(h), 20000, 'the first garden');
+    calm(h);
+    const w = h.contentWindow;
+    // Count the page's 20 ms ticks while the garden grows (before it arrives). A page that grows the
+    // garden on its own thread gets none in that time. Building the 3D world after it arrives is not counted.
+    let ticks = 0, grownAt = 0;
+    const t0 = performance.now();
+    const iv = w.setInterval(() => { if (rg(h).level.id !== 435545) ticks++; else if (!grownAt) grownAt = performance.now(); }, 20);
+    rg(h).startLevel(435545, 4);
+    await until(() => ready(h) && rg(h).level.id === 435545, 60000, 'the slow garden');
+    w.clearInterval(iv);
+    const secs = ((grownAt || performance.now()) - t0) / 1000;
+    log('  ' + ticks + ' ticks in ' + secs.toFixed(1) + ' s of growing');
+    if (ticks < secs * 25) throw new Error('the page ran ' + ticks + ' ticks in ' + secs.toFixed(1) + ' s while the garden grew; it froze');
+  },
+};
+
+(async () => {
+  const pick = location.hash.slice(1).split(',').filter(Boolean);
+  const names = pick.length ? pick : Object.keys(TESTS);
+  const results = [];
+  for (const n of names) {
+    clear();
+    const t0 = performance.now();
+    try { await TESTS[n](); results.push({ n, ok: true }); log('PASS ' + n + ' (' + ((performance.now() - t0) / 1000).toFixed(1) + ' s)', 'pass'); }
+    catch (e) { results.push({ n, ok: false, why: e.message }); log('FAIL ' + n + ': ' + e.message, 'fail'); }
+  }
+  clear();
+  window.__results = results;
+  log('done: ' + results.filter((r) => r.ok).length + ' of ' + results.length + ' passed');
+})();
+</script>
+</body></html>
