@@ -1931,42 +1931,60 @@
     const fn = dialogAction; dialogAction = null;
     if (fn) fn();
   }
-  function showNotes() {
-    let h = '<h3>Signs you have found</h3>';
-    const got = L.fixtures.filter((f) => f.type === 'sign' && readSigns.has(f.id));
-    if (!got.length) h += '<p class="dim">None yet. Signs stand on the hedges all over the grounds.</p>';
-    else {
-      h += '<ul class="cluelist">';
-      for (const f of got) {
-        const c = L.clues[f.clue];
-        h += '<li class="' + (truths[f.clue] ? 'yes' : 'no') + '"><span>' + (truths[f.clue] ? '✓' : '·') + '</span>' +
-          '<div><small>' + c.rooms.map((r) => L.rooms[r].name).join(' and ') + '</small>' + c.text + '</div></li>';
+  // The journal is a small menu with a page behind each entry. The signs have their own window,
+  // opened from the progress buds.
+  function showNotes(view) {
+    view = view || 'menu';
+    let h = '', title = 'Garden #' + L.id;
+    if (view === 'signs') {
+      title = 'Signs you have found';
+      const got = L.fixtures.filter((f) => f.type === 'sign' && readSigns.has(f.id));
+      if (!got.length) h += '<p class="dim">None yet. Signs stand on the hedges all over the grounds.</p>';
+      else {
+        h += '<ul class="cluelist">';
+        for (const f of got) {
+          const c = L.clues[f.clue];
+          h += '<li class="' + (truths[f.clue] ? 'yes' : 'no') + '"><span>' + (truths[f.clue] ? '✓' : '·') + '</span>' +
+            '<div><small>' + c.rooms.map((r) => L.rooms[r].name).join(' and ') + '</small>' + c.text + '</div></li>';
+        }
+        h += '</ul>';
       }
-      h += '</ul>';
+      const unread = L.clues.length - got.length;
+      if (unread) h += '<p class="dim">' + unread + (unread === 1 ? ' sign' : ' signs') + ' still hidden.</p>';
+      h += '<p class="dim">Statue moves made: ' + moves + '.</p>';
+    } else if (view === 'mp') {
+      title = 'Play together';
+      if (net.status) h += '<p class="clue">' + net.status + '</p>';
+      h += '<div class="mprow">';
+      if (!WEB) h += '<p class="dim">To bring a friend in with nothing but a QR code, both of you play on the web: <span class="link">https://nvmsocool.github.io/riddle-gardens/</span></p>';
+      if (!net.room && !WEB) h += '<p class="dim">This view cannot reach the live room, so playing together is off here.</p>';
+      else if (net.role === 'host') h += '<button class="primary" type="button" data-mp="invite">Show the QR code</button><button class="quiet" type="button" data-mp="leave">Stop sharing this garden</button>';
+      else if (net.role === 'guest') h += '<button class="quiet" type="button" data-mp="leave">Leave the shared garden</button>';
+      else {
+        for (const p of openGames()) h += '<button class="primary" type="button" data-mp="join" data-peer="' + String(p.peer).replace(/[^a-z0-9-]/gi, '') + '">Join Garden #' + p.presence.g.seed + '</button>';
+        h += '<button class="primary" type="button" data-mp="invite">Invite players with a QR code</button>';
+      }
+      h += '</div>';
+    } else if (view === 'garden') {
+      title = 'This garden';
+      h += '<p class="clue">' + L.typeName + '</p><p class="dim">Seed <b class="seed">' + L.id + '</b> grows this exact garden for anyone who enters it.</p>';
+    } else if (view === 'settings') {
+      title = 'Settings';
+    } else {
+      const item = (v, name, note) => '<button class="menuitem" type="button" data-view="' + v + '"><b>' + name + '</b><small>' + note + '</small></button>';
+      h += '<div class="menu">' +
+        item('mp', 'Play together', net.status || 'Invite friends with a QR code') +
+        item('garden', 'This garden', 'Seed ' + L.id + ' · go to a seed · new garden') +
+        item('settings', 'Settings', 'Tilt-shift blur ' + (blurOn ? 'on' : 'off')) + '</div>';
     }
-    const unread = L.clues.length - got.length;
-    if (unread) h += '<p class="dim">' + unread + (unread === 1 ? ' sign' : ' signs') + ' still hidden.</p>';
-    h += '<h3>Gates</h3><ul class="rules"><li>A gate with a 🔒 opens for good with the key of its colour.</li>' +
-      '<li>Other gates follow the lever of their colour. One pull moves every gate of that colour: shut ones open, open ones shut.</li></ul>';
-    h += '<h3>How statues move</h3><ul class="rules">';
-    for (const m of L.mechs) h += '<li><b>' + C.MECH[m].material + '.</b> ' + C.MECH[m].rule + '</li>';
-    for (const g of L.gadgets) h += '<li><b>' + C.GADGET[g].name + '.</b> ' + C.GADGET[g].rule + '</li>';
-    h += '</ul><p class="dim">North is the top of the screen. Statue moves made: ' + moves + '.</p>';
-    h += '<h3>Play together</h3>' + (net.status ? '<p class="dim">' + net.status + '</p>' : '') + '<div class="mprow">';
-    if (!WEB) h += '<p class="dim">To bring a friend in with nothing but a QR code, both of you play on the web: <span class="link">https://nvmsocool.github.io/riddle-gardens/</span></p>';
-    if (!net.room && !WEB) h += '<p class="dim">This view cannot reach the live room, so playing together is off here. The page must be opened signed in to Claude, by someone the owner invited by name from the Share menu. A public link does not connect.</p>';
-    else if (net.role === 'host') h += '<button class="primary" type="button" data-mp="invite">Show the QR code</button><button class="quiet" type="button" data-mp="leave">Stop sharing this garden</button>';
-    else if (net.role === 'guest') h += '<button class="quiet" type="button" data-mp="leave">Leave the shared garden</button>';
-    else {
-      for (const p of openGames()) h += '<button class="primary" type="button" data-mp="join" data-peer="' + String(p.peer).replace(/[^a-z0-9]/gi, '') + '">Join Garden #' + p.presence.g.seed + '</button>';
-      h += '<button class="primary" type="button" data-mp="invite">Invite players with a QR code</button>';
-    }
-    h += '</div>';
-    h += '<h3>Share this garden</h3><p class="dim">Seed <b class="seed">' + L.id + '</b> grows this exact garden for anyone who enters it.</p>';
     $('notesBody').innerHTML = h;
+    $('secGarden').hidden = view !== 'garden';
+    $('secSettings').hidden = view !== 'settings';
+    $('notesBack').hidden = view === 'menu' || view === 'signs';
     $('seedInput').value = L.id;
     $('blur').textContent = 'Tilt-shift blur: ' + (blurOn ? 'on' : 'off');
-    $('notesTitle').textContent = 'Garden #' + L.id + ': ' + L.typeName;
+    $('notesTitle').textContent = title;
+    $('notes').scrollTop = 0;
     $('notes').hidden = false;
   }
   function showWin() {
@@ -2064,8 +2082,12 @@
   });
   $('book').addEventListener('click', () => { if ($('notes').hidden) showNotes(); else $('notes').hidden = true; });
   $('notesClose').addEventListener('click', () => { $('notes').hidden = true; });
+  $('notesBack').addEventListener('click', () => showNotes('menu'));
+  $('progress').addEventListener('click', () => { if (L) showNotes('signs'); });
   $('dialogBtn').addEventListener('click', closeDialog);
   $('notesBody').addEventListener('click', (e) => {
+    const v = e.target.closest('button[data-view]');
+    if (v) { showNotes(v.dataset.view); return; }
     const b = e.target.closest('button[data-mp]');
     if (!b) return;
     $('notes').hidden = true;
@@ -2142,12 +2164,13 @@
     renderer.setSize(w, h, false);
     const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
     if (target) target.dispose();
-    target = renderer.capabilities.isWebGL2 ? new THREE.WebGLMultisampleRenderTarget(buf.x, buf.y) : new THREE.WebGLRenderTarget(buf.x, buf.y);
+    target = renderer.capabilities.isWebGL2 ? new THREE.WebGLMultisampleRenderTarget(buf.x, buf.y, { stencilBuffer: true }) : new THREE.WebGLRenderTarget(buf.x, buf.y, { stencilBuffer: true });
     postMat.uniforms.px.value.set(1 / buf.x, 1 / buf.y);
     postMat.uniforms.maxR.value = 4.5 * (buf.y / h) * Math.max(1, Math.min(w, h) / 420);
     cam.aspect = w / h;
     const vHalf = Math.tan((cam.fov / 2) * Math.PI / 180), hHalf = vHalf * cam.aspect;
     camDist = Math.min(34, Math.max(4.6 / hHalf, 5.6 / vHalf));
+    cam.near = camDist * 0.3; cam.far = camDist * 6;
     camAhead = cam.aspect < 0.8 ? 1.4 : 0.4;   // on a tall screen, keep the player above the thumb controls
     cam.updateProjectionMatrix();
   }
