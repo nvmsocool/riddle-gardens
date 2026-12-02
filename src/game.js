@@ -2500,6 +2500,8 @@
     } else renderer.render(scene, cam);
   }
 
+  // Hold the screen upright where the browser allows it (an installed app, or full screen).
+  try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('portrait').catch(() => {}); } catch (e) { /* not supported here */ }
   resize();
   requestAnimationFrame(frame);
   if (!joinId) startLevel(hashSeed() || store.get('rg.cur', 0) || randomSeed());

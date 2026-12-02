@@ -159,6 +159,12 @@
     position: fixed; inset: 0; background: var(--meadow); display: flex; align-items: center; justify-content: center;
     font: 600 1.3rem var(--display); color: var(--paper); text-shadow: 0 2px 0 rgba(47, 93, 58, 0.5); text-align: center; padding: 24px;
   }
+  /* Phones held sideways: where the browser will not lock the screen upright, ask for it. */
+  #turn {
+    position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px;
+    background: var(--meadow); color: var(--paper); font: 600 1.3rem var(--display); text-shadow: 0 2px 0 rgba(47, 93, 58, 0.5);
+  }
+  @media (orientation: landscape) and (pointer: coarse) and (max-height: 540px) { #turn { display: flex; } }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
@@ -203,6 +209,7 @@
   <button id="notesClose" class="primary" type="button">Back to the garden</button>
 </div>
 
+<div id="turn">Turn your phone upright to play</div>
 <div id="veil"><span id="veilText">Growing a garden…</span></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>

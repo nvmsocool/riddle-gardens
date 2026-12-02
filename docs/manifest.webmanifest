@@ -1,0 +1,18 @@
+{
+  "name": "Riddle Gardens",
+  "short_name": "Riddle Gardens",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#86b871",
+  "theme_color": "#86b871",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%3E%3Crect%20width%3D%22512%22%20height%3D%22512%22%20fill%3D%22%2386b871%22%2F%3E%3Ccircle%20cx%3D%22256%22%20cy%3D%22150%22%20r%3D%2286%22%20fill%3D%22%23b4553c%22%2F%3E%3Ccircle%20cx%3D%22362%22%20cy%3D%22256%22%20r%3D%2286%22%20fill%3D%22%23b4553c%22%2F%3E%3Ccircle%20cx%3D%22256%22%20cy%3D%22362%22%20r%3D%2286%22%20fill%3D%22%23b4553c%22%2F%3E%3Ccircle%20cx%3D%22150%22%20cy%3D%22256%22%20r%3D%2286%22%20fill%3D%22%23b4553c%22%2F%3E%3Ccircle%20cx%3D%22256%22%20cy%3D%22256%22%20r%3D%2270%22%20fill%3D%22%23f2b84b%22%2F%3E%3C%2Fsvg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
