@@ -759,7 +759,7 @@
     for (let i = 0; i < n; i++) {
       const leaf = Math.random() < d.leaf, near = Math.random();
       blur[i] = near;
-      items.push({ x: rnd(-14, 14), y: rnd(0.4, 2.6), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: d.speed * (1 + 0.5 * near), leaf, size: d.size * rnd(0.8, 1.2) * (leaf ? 1.5 : 1) * (1 + 0.9 * near) });
+      items.push({ x: rnd(-14, 14), y: rnd(0.4, 2.6), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: d.speed * 0.5 * (1 + 0.5 * near), leaf, size: d.size * 2 * rnd(0.8, 1.2) * (leaf ? 1.5 : 1) * (1 + 0.9 * near) });
       mesh.setColorAt(i, c.setHex(leaf ? leafCols[i % 3] : 0xfffbea));
     }
     geo.setAttribute('aBlur', new THREE.InstancedBufferAttribute(blur, 1));
