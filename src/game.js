@@ -745,8 +745,8 @@
     const wx = wind.dir.value.x, wz = wind.dir.value.y, t = now / 1000, o = drift.dummy;
     drift.items.forEach((p, i) => {
       // Each keeps its own steady pace. A pace that rose and fell with place bunched them into waves.
-      p.x += wx * p.sp * 1.6 * dt + Math.sin(t * 1.1 + p.ph) * 0.25 * dt;
-      p.z += wz * p.sp * 1.6 * dt + Math.cos(t * 0.9 + p.ph) * 0.25 * dt;
+      p.x += wx * p.sp * dt + Math.sin(t * 1.1 + p.ph) * 0.25 * dt;
+      p.z += wz * p.sp * dt + Math.cos(t * 0.9 + p.ph) * 0.25 * dt;
       p.y += Math.sin(t * 0.8 + p.ph * 2) * 0.18 * dt - (p.leaf ? 0.05 * dt : 0);
       p.x = camX + ((((p.x - camX + 14) % 28) + 28) % 28) - 14;
       p.z = camZ + ((((p.z - camZ + 13) % 22) + 22) % 22) - 13;
