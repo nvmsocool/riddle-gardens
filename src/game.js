@@ -1984,6 +1984,7 @@
         : '<li>Other players scan the code, open the page signed in to Claude, and tap <b>Join their garden</b>.</li>' +
           '<li>They need access to this page first. Share it with them from its Share menu.</li>') +
       '<li>Your device runs the garden. Keep this page open. If you leave, the others carry on alone.</li></ul>', 'Done');
+    $('dialogBack').hidden = false;
     const cv = $('qr');
     try {
       const qr = window.qrcode(0, 'M');
@@ -2350,6 +2351,7 @@
     $('dialogTitle').textContent = title;
     $('dialogBody').innerHTML = html;
     $('dialogBtn').textContent = button || 'Close';
+    $('dialogBack').hidden = true;
     // The tap that opened this card must not also press a button that appears under the finger.
     const card = $('dialog');
     card.style.pointerEvents = 'none';
@@ -2571,6 +2573,7 @@
   $('notesBack').addEventListener('click', () => showNotes('menu'));
   $('progress').addEventListener('click', () => { if (L) showNotes('signs'); });
   $('dialogBtn').addEventListener('click', closeDialog);
+  $('dialogBack').addEventListener('click', () => { $('dialog').hidden = true; dialogAction = null; showNotes('mp'); });
   $('notesBody').addEventListener('click', (e) => {
     const dv = e.target.closest('button[data-dev]');
     if (dv) { $('notes').hidden = true; if (dv.dataset.dev === 'clear') clearBots(); else spawnBot(dv.dataset.dev); return; }
