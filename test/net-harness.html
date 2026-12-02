@@ -135,6 +135,52 @@ const TESTS = {
     log('  host sent ' + rate.toFixed(0) + ' bytes/s');
     if (rate > 1200) throw new Error('the host sends ' + rate.toFixed(0) + ' bytes a second while only a guest walks');
   },
+  // Soil in a plot dirties the feet; dirty feet print the paths and doorways, never a plot; a pond washes them.
+  async footprints() {
+    const h = await open('net-test.html#garden-1212-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h), L = r.level, T = h.contentWindow.Core.T, W = L.W;
+    const at = (c) => [c % W, Math.floor(c / W)];
+    const near = (c) => [c - W, c + 1, c + W, c - 1];
+    const soil = (c) => L.cells[c] === T.FLOOR && L.roomOf[c] >= 0 && !L.pond[c];
+    // Walk the feet of a test gardener 'probe' from cell centre to cell centre in small steps.
+    const walk = (cells) => {
+      for (let i = 1; i < cells.length; i++) {
+        const [x0, z0] = at(cells[i - 1]), [x1, z1] = at(cells[i]), ang = Math.atan2(x1 - x0, z1 - z0);
+        for (let k = 0; k <= 20; k++) r.stepFeet('probe', x0 + (x1 - x0) * k / 20, z0 + (z1 - z0) * k / 20, ang);
+      }
+    };
+    const pathRun = (from) => {   // up to 8 path cells leading on from a doorway
+      const run = [from], seen = new Set(run);
+      for (let i = 0; i < 8; i++) { const nx = near(run[run.length - 1]).find((q) => L.cells[q] === T.PATH && !seen.has(q)); if (nx === undefined) break; run.push(nx); seen.add(nx); }
+      return run;
+    };
+    const door = L.cells.findIndex((t, c) => t === T.DOOR && near(c).some(soil) && near(c).some((q) => L.cells[q] === T.PATH));
+    if (door < 0) throw new Error('no doorway between soil and path in this garden');
+    const inside = near(door).find(soil), out = pathRun(door);
+    // Clean feet on a path leave nothing.
+    walk(out.slice().reverse());
+    if (r.prints.n) throw new Error('clean feet left ' + r.prints.n + ' prints');
+    // Out of a plot: prints on the doorway and path, none on the soil.
+    walk([near(inside).find(soil) ?? inside, inside].concat(out));
+    const n1 = r.prints.n;
+    if (n1 < 5) throw new Error('walking out of a plot left only ' + n1 + ' prints');
+    const m = r.prints.mesh.instanceMatrix.array;
+    for (let i = 0; i < n1; i++) {
+      const c = Math.round(m[i * 16 + 14]) * W + Math.round(m[i * 16 + 12]);
+      if (L.cells[c] !== T.PATH && L.cells[c] !== T.DOOR) throw new Error('a print lies on a cell of type ' + L.cells[c] + ', not a path');
+    }
+    // Into a pond and out again by a jump: the washed feet print nothing more.
+    const pond = L.pond.findIndex((v) => v), wet = near(pond).find(soil);
+    walk([wet, pond]);
+    r.stepFeet('probe', 0, 0, 0);
+    const back = out.slice().reverse();
+    r.stepFeet('probe', ...at(back[0]), 0);
+    walk(back);
+    if (r.prints.n !== n1) throw new Error('washed feet left ' + (r.prints.n - n1) + ' more prints');
+    log('  ' + n1 + ' prints out of the plot, none after the pond');
+  },
   // A big garden only draws what the camera can see.
   async drawLoad() {
     const h = await open('net-test.html#garden-855167-4');

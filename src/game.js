@@ -644,6 +644,79 @@
     }
   }
   const rnd = (a, b) => a + Math.random() * (b - a);
+  // Dust and footprints. Walking on a plot's soil kicks up a little dust and dirties the feet; wading
+  // through a pond washes them. Dirty feet leave prints on the paths and doorways (never in a plot),
+  // and the prints stay for as long as this garden is open. Every gardener on this screen leaves them.
+  const PRINT_GAP = 0.3, DUST_GAP = 0.16;
+  const printTex = (() => {
+    const cv = document.createElement('canvas');
+    cv.width = 32; cv.height = 64;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff';
+    g.beginPath(); g.ellipse(16, 22, 11, 17, 0, 0, Math.PI * 2); g.fill();     // the sole
+    g.beginPath(); g.ellipse(16, 51, 8, 10, 0, 0, Math.PI * 2); g.fill();      // the heel
+    return new THREE.CanvasTexture(cv);
+  })();
+  const printMat = new THREE.MeshBasicMaterial({ color: 0x4f3a24, map: printTex, transparent: true, opacity: 0.42, depthWrite: false });
+  let prints = null;                     // { mesh, n, seen } for the current world
+  const feet = new Map();                // walker key -> { x, z, dirty, walked, dust, side }
+  const printSpot = new THREE.Object3D();
+  function addPrint(x, z, ang) {
+    if (!prints || prints.mesh.parent !== world) prints = { mesh: null, n: 0, seen: new Set() };
+    // One print per spot, heading and foot, so walking the same path again does not smear it black.
+    const key = Math.round(x * 5) + ',' + Math.round(z * 5) + ',' + (Math.round(ang / (Math.PI / 4)) & 7);
+    if (prints.seen.has(key)) return;
+    prints.seen.add(key);
+    if (!prints.mesh || prints.n >= prints.mesh.instanceMatrix.count) {
+      const geo = new THREE.PlaneGeometry(0.09, 0.15);
+      geo.rotateX(-Math.PI / 2);
+      const old = prints.mesh, mesh = new THREE.InstancedMesh(geo, printMat, old ? old.instanceMatrix.count * 2 : 1024);
+      if (old) { mesh.instanceMatrix.array.set(old.instanceMatrix.array); world.remove(old); old.geometry.dispose(); }
+      mesh.count = prints.n; mesh.renderOrder = 1;
+      prints.mesh = mesh;
+      world.add(mesh);
+    }
+    printSpot.position.set(x, 0.008, z);
+    printSpot.rotation.set(0, ang + Math.PI, 0);   // the plane points its toes down -z
+    printSpot.updateMatrix();
+    prints.mesh.setMatrixAt(prints.n++, printSpot.matrix);
+    prints.mesh.count = prints.n;
+    prints.mesh.instanceMatrix.needsUpdate = true;
+  }
+  function stepFeet(key, x, z, ang) {
+    let f = feet.get(key);
+    if (!f) { f = { x, z, dirty: false, walked: 0, dust: 0, side: 1 }; feet.set(key, f); }
+    const d = Math.hypot(x - f.x, z - f.z);
+    f.x = x; f.z = z;
+    if (d > 1 || d < 1e-4) return;       // standing still, or moved by something other than walking
+    const c = Math.round(z) * L.W + Math.round(x);
+    if (c < 0 || c >= L.cells.length) return;
+    const t = L.cells[c];
+    if (t === T.FLOOR && L.roomOf[c] >= 0) {
+      if (L.pond[c]) { f.dirty = false; return; }
+      f.dirty = true;
+      f.dust += d;
+      if (f.dust >= DUST_GAP && partsOn) {
+        f.dust = 0;
+        const col = Math.random() < 0.5 ? 0xb89a6a : 0x9c7c52;
+        spawn('ball', col, x + rnd(-0.08, 0.08), 0.05, z + rnd(-0.08, 0.08), rnd(-0.25, 0.25), rnd(0.35, 0.7), rnd(-0.25, 0.25), rnd(0.022, 0.04), rnd(0.35, 0.6), 2.2);
+      }
+      return;
+    }
+    if ((t !== T.PATH && t !== T.DOOR) || !f.dirty) { f.walked = 0; return; }
+    f.walked += d;
+    if (f.walked < PRINT_GAP) return;
+    f.walked = 0;
+    f.side = -f.side;
+    // A step to one side of the line walked, toes pointing the way the gardener faces.
+    const sx = Math.cos(ang) * 0.07 * f.side, sz = -Math.sin(ang) * 0.07 * f.side;
+    addPrint(x + sx, z + sz, ang);
+  }
+  function stepAllFeet() {
+    stepFeet('me', pl.x, pl.z, pl.ang);
+    net.others.forEach((o, k) => stepFeet('o' + k, o.x, o.z, o.a));
+    for (const b of bots) stepFeet(b.key, b.x, b.z, b.a);
+  }
   // Every gardener on this screen: { g: mesh, x, z, me }.
   function everyone() {
     const list = [{ g: playerMesh, x: pl.x, z: pl.z, me: true }];
@@ -1245,6 +1318,7 @@
     if (world) {
       for (const p of parts) world.remove(p.m);
       parts.length = 0;
+      prints = null; feet.clear();
       scene.remove(world);
       world.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
     }
@@ -2891,7 +2965,7 @@
   const TOGGLES = {
     blur: { label: 'Tilt-shift blur', get: () => blurOn, set: (v) => { blurOn = v; } },
     ao: { label: 'Ambient occlusion', get: () => aoOn, set: (v) => { aoOn = v; applyAO(); } },
-    parts: { label: 'Drifting seeds and leaves', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; } },
+    parts: { label: 'Seeds, leaves and dust', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; } },
     wind: { label: 'Wind', get: () => windOn, set: (v) => { windOn = v; if (th) applyWind(); } },
   };
   function markToggles() {
@@ -3056,6 +3130,7 @@
     netFrame(now, dt);
     botFrame(dt, now);
     stepParts(dt);
+    stepAllFeet();
     wind.time.value = now / 1000;
     stepDrift(dt, now);
     for (const t of tickers) t(now);
@@ -3133,7 +3208,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { renderer, scene, get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
+  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
