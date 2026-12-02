@@ -1918,9 +1918,14 @@
     $('dialogTitle').textContent = title;
     $('dialogBody').innerHTML = html;
     $('dialogBtn').textContent = button || 'Close';
-    $('dialog').hidden = false;
+    // The tap that opened this card must not also press a button that appears under the finger.
+    const card = $('dialog');
+    card.style.pointerEvents = 'none';
+    clearTimeout(dialogGuard);
+    dialogGuard = setTimeout(() => { card.style.pointerEvents = ''; }, 450);
+    card.hidden = false;
   }
-  let dialogAction = null;
+  let dialogAction = null, dialogGuard = 0;
   function closeDialog() {
     $('dialog').hidden = true;
     const fn = dialogAction; dialogAction = null;
