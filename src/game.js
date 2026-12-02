@@ -63,7 +63,7 @@
     depthTest: false, depthWrite: false,
   });
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
-  const focusPoint = new THREE.Vector3();
+  const focusPoint = new THREE.Vector3(), labelAt = new THREE.Vector3();
 
   let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], keyMesh = [], toolMesh = [], bedMesh = [], playerMesh = null, ring = null;
   const anims = [];
@@ -2006,17 +2006,19 @@
         '<li>Gates bar the way. Find keys for the locked ones, pull levers for the rest.</li>' +
         '<li>A stone tablet 📖 inside each garden says how its statues move.</li>' +
         (L.tools.length ? '<li>Garden tools lie among the hedges. Walk over one to take it, then tap it on the right to hold it.</li>' : '') +
+        '<li>Drag to walk. Tap to act on what the yellow ring marks.</li>' +
         '<li>Stand by a sign for a moment and it opens by itself.</li></ul>', 'Step in');
     }, 40);
   }
 
   // ---------- input ----------
   const keys = {};
-  const stick = { id: null, ox: 0, oy: 0, x: 0, y: 0 };
+  const stick = { id: null, ox: 0, oy: 0, x: 0, y: 0, t0: 0, far: 0 };
   const view = $('view');
   view.addEventListener('pointerdown', (e) => {
     if (stick.id !== null) return;
     stick.id = e.pointerId; stick.ox = e.clientX; stick.oy = e.clientY; stick.x = stick.y = 0;
+    stick.t0 = performance.now(); stick.far = 0;
     try { view.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
     const el = $('stick');
     el.style.left = e.clientX + 'px'; el.style.top = e.clientY + 'px'; el.hidden = false;
@@ -2026,6 +2028,7 @@
     if (e.pointerId !== stick.id) return;
     let dx = e.clientX - stick.ox, dy = e.clientY - stick.oy;
     const len = Math.hypot(dx, dy), max = 46;
+    if (len > stick.far) stick.far = len;
     if (len > max) { dx *= max / len; dy *= max / len; }
     stick.x = dx / max; stick.y = dy / max;
     $('knob').style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
@@ -2033,10 +2036,10 @@
   const endStick = (e) => {
     if (e.pointerId !== stick.id) return;
     stick.id = null; stick.x = stick.y = 0; $('stick').hidden = true;
+    if (e.type === 'pointerup' && stick.far < 12 && performance.now() - stick.t0 < 320) interact();
   };
   view.addEventListener('pointerup', endStick);
   view.addEventListener('pointercancel', endStick);
-  $('act').addEventListener('pointerdown', (e) => { e.preventDefault(); interact(); });
   $('undo').addEventListener('click', undo);
   $('belt').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-tool]');
@@ -2246,9 +2249,15 @@
     const a = frozen || won ? null : probe();
     const btn = $('act');
     const toy = !a && !frozen && !won && st.tool === -2 && st.held < 0;
-    const label = !$('dialog').hidden ? 'OK' : net.pending ? '…' : a ? a.label : st.held >= 0 ? 'Carrying' : toy ? TOYS[toyKind].verb : 'Act';
+    const label = net.pending ? '…' : a ? a.label : toy ? TOYS[toyKind].verb : '';
     if (btn.textContent !== label) btn.textContent = label;
-    btn.classList.toggle('live', !!a || toy || !$('dialog').hidden);
+    btn.hidden = !label || frozen;
+    if (!btn.hidden) {
+      if (a) labelAt.set(cellX(a.c), topOf(a.c) + 1.5, cellY(a.c)); else labelAt.set(pl.x, 1.7, pl.z);
+      labelAt.project(cam);
+      btn.style.left = ((labelAt.x * 0.5 + 0.5) * window.innerWidth).toFixed(1) + 'px';
+      btn.style.top = Math.max(40, (0.5 - labelAt.y * 0.5) * window.innerHeight).toFixed(1) + 'px';
+    }
     if (a) {
       ring.visible = true;
       ring.position.set(cellX(a.c), topOf(a.c) + 0.06, cellY(a.c));
