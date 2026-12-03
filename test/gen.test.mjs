@@ -6,6 +6,8 @@ const C = require('../src/core.js');
 
 const count = Number(process.argv[2] || 40);
 let worst = 0, total = 0, fails = 0, withTools = 0, withIvy = 0, ivyKindSum = 0;
+// Clues over whole gardens, by plot count: about plants alone, or about statues alone (clues about both are left out).
+const split = [0, 1, 2, 3, 4].map(() => ({ plant: 0, statue: 0, levels: 0 }));
 const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
 // Clues in plots with flowerbeds: about the beds alone, or about statues (clues about both are left out).
 const bedMix = { bed: 0, statue: 0, types: new Set() };
@@ -76,6 +78,11 @@ for (let n = 1; n <= count; n++) {
   // Clues that count rows or lines from a wall: at most one per two plots, for statues and for plants apart.
   if (!bad && L.clues.filter((c) => C.ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many row-counting clues';
   if (!bad && L.clues.filter((c) => C.PLANT_ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many plant row-counting clues';
+  // Every garden has tools, plants and a clue about the plants alone.
+  if (!bad && !L.toolCols.length) bad = 'no tools';
+  if (!bad && !L.clues.some((c) => C.CLUE_TYPES[c.t].pure)) bad = 'no plant-only clue';
+  for (const c of L.clues) { const d = C.CLUE_TYPES[c.t]; if (d.pure) split[plots].plant++; else if (!d.bed) split[plots].statue++; }
+  split[plots].levels++;
   if (!bad && L.toolCols.length) {
     withTools++;
     const beds = L.rooms.flatMap((rm) => rm.beds), ivies = L.rooms.flatMap((rm) => rm.ivies);
@@ -126,8 +133,13 @@ for (let n = 1; n <= count; n++) {
 const share = bedMix.bed / Math.max(1, bedMix.bed + bedMix.statue);
 const ivyKinds = [...bedMix.types].filter((t) => C.CLUE_TYPES[t].ivy).length, ivyPer = ivyKindSum / Math.max(1, withIvy);
 console.log(`plant plots: ${bedMix.bed} plant-only clues, ${bedMix.statue} statue clues (plant share ${share.toFixed(2)}), kinds ${[...bedMix.types].sort().join(',')}; gardens with ivy ${withIvy}, ivy-only kinds per ivy garden ${ivyPer.toFixed(2)}`);
-// The plant share is only reported: plant plots hold two statues, and only plant clues can settle the plants,
-// so it stays near half even when the generator is told to shun plant clues. A check on it could never fail.
+// Over whole gardens, clues about plants alone and clues about statues alone should come out about even,
+// at every plot count. Checked on 20 gardens or more of a size (run with 120 or more).
+for (let p = 1; p <= 4; p++) {
+  const s = split[p], sh = s.plant / Math.max(1, s.plant + s.statue);
+  console.log(`${p} plots: ${s.plant} plant-only clues, ${s.statue} statue clues, plant share ${sh.toFixed(2)} over ${s.levels} gardens`);
+  if (s.levels >= 20 && (sh < 0.42 || sh > 0.58)) { fails++; console.log('BAD: plant share', sh.toFixed(2), 'in gardens of', p, 'plots'); }
+}
 if (withTools >= 40) {
   if (bedMix.types.size - ivyKinds < 5) { fails++; console.log('BAD: only', bedMix.types.size - ivyKinds, 'kinds of bed-only clue'); }
   if (withIvy < 5 || ivyKinds < 4 || ivyPer < 1.1) { fails++; console.log('BAD: ivy in', withIvy, 'gardens with', ivyKinds, 'kinds of ivy-only clue,', ivyPer.toFixed(2), 'per garden'); }

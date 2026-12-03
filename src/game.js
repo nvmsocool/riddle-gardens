@@ -237,7 +237,7 @@
   let fsink = null;
   function fpart(hex, x, y, z, sx, sy, sz, ry) {
     if (fsink) { fsink.balls.push({ x, y, z, sx, sy, sz, ry, col: new THREE.Color(hex) }); return; }
-    inst('f' + hex, () => new THREE.SphereGeometry(1, 7, 5), () => mat(hex, { sway: BLOOM }), x, y, z, sx, sy, sz, ry);
+    inst('f' + hex, () => new THREE.SphereGeometry(1, 6, 4), () => mat(hex, { sway: BLOOM }), x, y, z, sx, sy, sz, ry);
   }
   const tint = (hex, l) => new THREE.Color(hex).offsetHSL(0, 0, l).getHex();
   // lift raises the head and grow scales the whole flower: flowerbed blooms stand taller than fixed ones.

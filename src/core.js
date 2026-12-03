@@ -1046,16 +1046,14 @@
     const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
     // Statue clues that count rows or lines from a wall tire quickly: one per two plots at most.
     const rowCap = Math.ceil(n / 2), capped = (c) => [ROW_COUNTING, PLANT_ROW_COUNTING].some((set) => set.includes(c.t) && chosen.filter((x) => set.includes(x.t)).length >= rowCap);
-    // In plots with flowerbeds, lean gently towards as many clues about the beds alone as about the statues.
-    // kind: +1 about statues, -1 about beds alone, 0 about both. Gardens without beds are untouched.
-    const bedRoom = L.rooms.map((rm) => rm.beds.length > 0 || rm.ivies.length > 0);
+    // Lean towards as many clues about the plants alone as about the statues, counted over the whole garden:
+    // one plot may hold more of one kind as long as the garden comes out even.
+    // kind: +1 about statues, -1 about plants alone, 0 about both.
     const kindOf = (t) => (!CLUE_TYPES[t].bed ? 1 : CLUE_TYPES[t].pure ? -1 : 0);
+    const balance = () => { let bal = 0; for (const x of chosen) bal += kindOf(x.t); return bal; };
     const lean = (c) => {
       const k = kindOf(c.t);
-      if (!k || !c.rooms.some((r) => bedRoom[r])) return 1;
-      let bal = 0;
-      for (const x of chosen) if (x.rooms.some((r) => bedRoom[r] && c.rooms.includes(r))) bal += kindOf(x.t);
-      return Math.min(6, Math.max(1 / 6, Math.pow(2.2, -k * bal)));
+      return k ? Math.min(6, Math.max(1 / 6, Math.pow(2.2, -k * balance()))) : 1;
     };
     const sat = (r, arr, c) => {
       const S = L.rooms[r].slots;
@@ -1092,9 +1090,8 @@
       if (now === 1) break;
       const opts = [], ws = [];
       // Cross-garden clues go first. Nearly all of them are about statues, so once there is one,
-      // bed-only clues go first too while the bed plots hold no more bed clues than statue clues.
-      let bal = 0;
-      for (const x of chosen) if (x.rooms.some((r) => bedRoom[r])) bal += kindOf(x.t);
+      // plant-only clues go first too while the garden holds no more plant clues than statue clues.
+      const bal = balance();
       const crossed = chosen.some((x) => x.cross);
       const first = (c) => c.cross || (kindOf(c.t) === -1 && (bal > 0 || (bal === 0 && crossed)));
       for (const pass of [true, false]) {
@@ -1112,16 +1109,18 @@
       chosen.push(c); usedTypes.add(c.t);
     }
     if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
-    // Drop what is not needed, trying first the kind of clue the bed plots hold too many of.
-    let bal = 0;
-    for (const x of chosen) if (x.rooms.some((r) => bedRoom[r])) bal += kindOf(x.t);
-    const order = R.shuffle(chosen), side = (c) => (c.rooms.some((r) => bedRoom[r]) ? kindOf(c.t) * Math.sign(bal) : 0);
-    if (bal) order.sort((a, b) => side(b) - side(a));
-    for (const c of order) {
+    // Drop what is not needed, trying first the kind of clue the garden holds too many of.
+    const order = R.shuffle(chosen), tried = new Set();
+    for (;;) {
+      const bal = balance();
+      const c = order.slice().sort((a, b) => kindOf(b.t) * Math.sign(bal) - kindOf(a.t) * Math.sign(bal)).find((x) => !tried.has(x));
+      if (!c) break;
+      tried.add(c);
       const rest = chosen.filter((x) => x !== c);
       if (countSolutions(L, RD, rest, target, 2).count === 1) chosen.splice(chosen.indexOf(c), 1);
     }
-    if ((n > 1 && !chosen.some((c) => c.cross)) || chosen.length > maxClues) return null;
+    // Every garden keeps at least one clue about its plants alone.
+    if ((n > 1 && !chosen.some((c) => c.cross)) || chosen.length > maxClues || !chosen.some((c) => kindOf(c.t) === -1)) return null;
     return chosen;
   }
 
@@ -1494,7 +1493,7 @@
   }
 
   // ---------- level plan ----------
-  // R2 is a second random stream for the tools, so gardens without tools grow as they always did.
+  // R2 is a second random stream, for the tools, plants and marvels.
   // Map size before growth, by plot count.
   const BASE_SIZE = { 1: [21, 19], 2: [25, 21], 3: [29, 23], 4: [33, 25] };
   // Inner plot sizes (odd, so doors and walls line up with the maze grid). Weights favour the middle sizes.
@@ -1518,19 +1517,20 @@
     }
     const numbers = R.r() < 0.5, oracle = R.r() < 0.3;
     const tools = [];
-    if (R2.r() < 0.5) {
+    {
+      // Every garden has tools and plants, in enough plots for plant clues to make up half of all its clues.
       const kind = R2.weighted(['both', 'cans', 'hoe'], [6, 3, 1.5]);
       if (kind !== 'hoe') for (const col of R2.shuffle([1, 2, 3]).slice(0, R2.int(1, 2))) tools.push(col);
       if (kind !== 'cans') tools.push(0);
-      // Beds go to the plots with the fewest other gadgets, to keep those plots solvable.
+  // Plants go in every plot, or in all but one of three or four: fewer than that and statue clues take over.
+      const PLANT_PLOTS = nRooms < 3 || R2.r() < 0.5 ? nRooms : nRooms - 1;
+      // They go first to the plots with the fewest other gadgets, to keep those plots solvable.
       const few = R2.shuffle(gadgets.map((_, r) => r)).sort((a, b) => Object.keys(gadgets[a]).length - Object.keys(gadgets[b]).length);
-      // Plants: flowerbeds, ivy (which needs a can to grow), or both, in different plots where there are two.
+      // Plants: flowerbeds, ivy (which needs a can to grow), or both, turn about in different plots.
       const plant = kind === 'hoe' ? 'beds' : R2.weighted(['beds', 'ivy', 'both'], [2, 1.5, 1.5]);
-      if (plant !== 'ivy') few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([2, 3], [4, 1]); });
-      if (plant !== 'beds') {
-        const r = few.find((x) => !gadgets[x].bed);
-        gadgets[r === undefined ? few[0] : r].ivy = 1;
-      }
+      const kinds = few.slice(0, PLANT_PLOTS).map((_, i) => (plant !== 'both' ? plant : i % 2 ? 'ivy' : 'beds'));
+      if (plant === 'both') R2.shuffle(kinds).forEach((k, i) => { kinds[i] = k; });
+      few.slice(0, kinds.length).forEach((r, i) => { if (kinds[i] === 'beds') gadgets[r].bed = R2.weighted([2, 3], [4, 1]); else gadgets[r].ivy = 1; });
     }
     const marvels = R2.int(1, 2);
     const rooms = [];
@@ -1577,7 +1577,7 @@
     const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
     const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
-    if (tools.length) {
+    {
       // Each garden with beds speaks 4 or 5 of the bed-only clue kinds, so bed puzzles differ too; ivy likewise.
       if (gadgets.some((g) => g.bed)) {
         // One kind that names exact bed states is always among them, or the beds could not be pinned down.
@@ -1595,7 +1595,7 @@
     const odd = (v) => v | 1;
     const minW = lo(base[0], Math.ceil(needW / Math.min(nRooms, 2)) + 4), minH = lo(base[1], needH + (nRooms > 2 ? needH - 4 : 0));
     const W = odd(R.int(minW, 2 * base[0] - 1)), H = odd(R.int(minH, 2 * base[1] - 1));
-    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: (nRooms > 3 ? 12 : 9) + (tools.length ? 3 : 0) };
+    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: nRooms > 3 ? 15 : 12 };
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
@@ -1635,6 +1635,8 @@
           const kept = pool.filter((a) => !without.byKey.has(a.key));
           if (o.hard || kept.length >= 4) pool = kept;
         }
+        // Flowerbeds must end up changed: an answer that leaves every bed as it began would not need tending.
+        if (room.beds.length && !room.ivies.length) pool = pool.filter((a) => room.beds.some((b) => a.arr[room.slots.indexOf(b.slot)] !== b.start));
         if (pool.length < 4) continue;
         pool.sort((a, b) => b.dD - a.dD);
         sol.pool = pool.slice(0, Math.max(3, Math.ceil(pool.length * 0.4)));
