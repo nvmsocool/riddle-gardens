@@ -471,7 +471,7 @@
       const col = f.kind === 'gate' ? LEVER_HEX[f.lever] : PILLAR_HEX;
       g.add(box(0.64, 0.06, 0.64, tint(col, -0.14), 0, 0.03, 0));
       g.add(box(0.54, 0.18, 0.54, col, 0, 0.09, 0));
-      g.add(box(0.14, 0.02, 0.42, 0x3a332c, 0, 0.185, 0));
+      g.add(box(0.42, 0.02, 0.14, 0x3a332c, 0, 0.185, 0));
       for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(ball(0.035, 0xf4efe0, sx * 0.21, 0.18, sz * 0.21));
       const arm = new THREE.Group();
       arm.position.y = 0.16;
