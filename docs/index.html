@@ -3725,10 +3725,11 @@
       for (const sd of [-1, 1]) sbox(alongX ? 1 : 0.07, 0.19, alongX ? 0.07 : 1, kerb, n.x + l[0] * sd * 0.465, -0.095, n.z + l[1] * sd * 0.465);
       if (n.bridge) {
         // Planks laid along the stream, on two beams from bank to bank, with a rail on each open side.
-        for (let k = -2; k <= 2; k++) sbox(alongX ? 0.76 : 0.19, 0.05, alongX ? 0.19 : 0.76, shade(th.wood, k % 2 ? 1.25 : 1.1), n.x + l[0] * k * 0.2, -0.025, n.z + l[1] * k * 0.2);
+        // The deck stops at the kerbs and lies flush with them: laid over them, the two tops would flicker.
+        for (let k = -2; k <= 2; k++) sbox(alongX ? 0.76 : 0.165, 0.05, alongX ? 0.165 : 0.76, shade(th.wood, k % 2 ? 1.25 : 1.1), n.x + l[0] * k * 0.172, -0.025, n.z + l[1] * k * 0.172);
         for (const sd of [-1, 1]) {
           const ox = d[0] * sd, oz = d[1] * sd, dark = shade(th.wood, 0.8);
-          sbox(alongX ? 0.08 : 1, 0.07, alongX ? 1 : 0.08, dark, n.x + ox * 0.3, -0.085, n.z + oz * 0.3);
+          sbox(alongX ? 0.08 : 0.86, 0.07, alongX ? 0.86 : 0.08, dark, n.x + ox * 0.3, -0.085, n.z + oz * 0.3);
           for (const k of [-1, 0, 1]) sbox(0.07, 0.36, 0.07, dark, n.x + ox * 0.36 + l[0] * k * 0.44, 0.18, n.z + oz * 0.36 + l[1] * k * 0.44);
           sbox(alongX ? 0.06 : 0.96, 0.05, alongX ? 0.96 : 0.06, th.wood, n.x + ox * 0.36, 0.34, n.z + oz * 0.36);
           sbox(alongX ? 0.04 : 0.9, 0.04, alongX ? 0.9 : 0.04, th.wood, n.x + ox * 0.36, 0.19, n.z + oz * 0.36);
