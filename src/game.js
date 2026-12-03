@@ -2745,6 +2745,7 @@
     $('dialogBody').innerHTML = html;
     $('dialogBtn').textContent = button || 'Close';
     $('dialogBack').hidden = true;
+    $('dialogStay').hidden = true;
     // The tap that opened this card must not also press a button that appears under the finger.
     const card = $('dialog');
     card.style.pointerEvents = 'none';
@@ -2835,6 +2836,8 @@
     showDialog('The gardens are in harmony',
       '<p class="clue">Every sign is true. You solved <b>' + L.typeName + '</b> in ' + moves + ' moves.</p>' +
       '<p class="dim">' + (guest ? 'The host picks the next garden.' : 'Share seed ' + L.id + ' with ' + plotWord(L.plots) + ' to let someone else try this garden.') + '</p>', guest ? 'Close' : 'New random garden');
+    // The host or a lone gardener may also linger in the solved garden; the journal offers a new one later.
+    $('dialogStay').hidden = guest;
   }
   let toastTimer = 0;
   function toast(msg) {
@@ -3007,6 +3010,10 @@
   $('notesBack').addEventListener('click', () => showNotes('menu'));
   $('progress').addEventListener('click', () => { if (L) showNotes('signs'); });
   $('dialogBtn').addEventListener('click', closeDialog);
+  $('dialogStay').addEventListener('click', () => {
+    $('dialog').hidden = true; dialogAction = null;
+    toast('Stay as long as you like. The journal has a new garden when you are ready.');
+  });
   $('dialogBack').addEventListener('click', () => { $('dialog').hidden = true; dialogAction = null; showNotes('mp'); });
   $('notesBody').addEventListener('click', (e) => {
     const dv = e.target.closest('button[data-dev]');
