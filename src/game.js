@@ -364,32 +364,93 @@
     const g = new THREE.Group();
     g.position.set(cellX(f.cell), topOf(f.cell), cellY(f.cell));
     if (f.type === 'sign' && f.stone) {
-      g.add(box(0.34, 0.05, 0.34, 0xe9dfc4, 0, 0.5, 0));
+      // A carved tablet set on the rock.
+      g.add(box(0.36, 0.05, 0.3, 0xcfc6ab, 0, 0.5, 0));
+      const slab = new THREE.Group();
+      slab.add(box(0.3, 0.26, 0.06, 0xe9dfc4, 0, 0.13, 0));
+      const arch = cyl(0.15, 0.15, 0.06, 0xe9dfc4, 0, 0.26, 0, 14); arch.rotation.x = Math.PI / 2; slab.add(arch);
+      for (let i = 0; i < 3; i++) slab.add(box(0.2 - i * 0.03, 0.02, 0.07, 0x9a927c, 0, 0.24 - i * 0.07, 0));
+      slab.position.set(0, 0.52, -0.02); slab.rotation.x = -0.18; g.add(slab);
       const sp = sprite('❓', 0.46); sp.position.y = 0.92; g.add(sp); g.userData.icon = sp;
     } else if (f.type === 'winch') {
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.5, 12), mat(0xd98a3a));
-      drum.rotation.z = Math.PI / 2; drum.position.y = 0.24; g.add(drum);
-      g.add(box(0.08, 0.3, 0.6, 0x7a5a36, -0.28, 0.15, 0)); g.add(box(0.08, 0.3, 0.6, 0x7a5a36, 0.28, 0.15, 0));
-      const sp = sprite('⚙️', 0.44); sp.position.y = 0.78; g.add(sp);
+      // A rope drum between two trestles, with a crank on one end.
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.46, 16), mat(0xd98a3a));
+      drum.rotation.z = Math.PI / 2; drum.position.y = 0.3; g.add(drum);
+      for (const sx of [-1, 1]) {
+        const cheek = cyl(0.24, 0.24, 0.04, 0xb56f2c, sx * 0.24, 0.3, 0, 16); cheek.rotation.z = Math.PI / 2; g.add(cheek);
+        for (const sz of [-1, 1]) { const leg = box(0.07, 0.42, 0.07, 0x7a5a36, sx * 0.3, 0.19, sz * 0.13); leg.rotation.x = sz * 0.5; g.add(leg); }
+      }
+      for (let i = -2; i <= 2; i++) {
+        const rope = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.022, 6, 16), mat(i % 2 ? 0xe8d9b0 : 0xd9c698));
+        rope.rotation.y = Math.PI / 2; rope.position.set(i * 0.075, 0.3, 0); g.add(rope);
+      }
+      const crank = new THREE.Group();
+      crank.add(box(0.04, 0.26, 0.05, 0x4a4038, 0, 0.1, 0));
+      const grip = cyl(0.035, 0.035, 0.16, 0xd9694a, 0.08, 0.22, 0, 8); grip.rotation.z = Math.PI / 2; crank.add(grip);
+      crank.position.set(0.37, 0.3, 0); crank.rotation.x = 0.6; g.add(crank);
     } else if (f.type === 'spin') {
-      g.add(box(0.4, 0.3, 0.4, 0xb9ae92, 0, 0.15, 0));
-      const sp = sprite('🔄', 0.46); sp.position.y = 0.66; g.add(sp);
+      // A capstan: a stone post with a spoked wheel to push round.
+      g.add(cyl(0.2, 0.24, 0.1, 0xa59a80, 0, 0.05, 0, 12));
+      g.add(cyl(0.12, 0.16, 0.4, 0xb9ae92, 0, 0.26, 0, 12));
+      const wheel = new THREE.Group();
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.035, 8, 24), mat(0x9a6a3a));
+      rim.rotation.x = Math.PI / 2; wheel.add(rim);
+      for (let i = 0; i < 4; i++) {
+        const a = i * Math.PI / 2 + 0.4, spoke = box(0.74, 0.045, 0.05, 0x7a5a36, 0, 0, 0);
+        if (i < 2) { spoke.rotation.y = a; wheel.add(spoke); }
+        wheel.add(ball(0.055, 0xd9694a, Math.cos(a) * 0.37, 0, Math.sin(a) * 0.37));
+      }
+      wheel.add(ball(0.08, 0x7a5a36, 0, 0.02, 0, 0.7));
+      wheel.position.y = 0.5; g.add(wheel);
     } else if (f.type === 'oracle') {
-      g.add(box(0.3, 0.16, 0.3, 0x6a5a8a, 0, 0.08, 0));
-      const sp = sprite('🔮', 0.52); sp.position.y = 0.5; g.add(sp);
+      // A crystal ball in a clawed stand.
+      g.add(cyl(0.2, 0.24, 0.07, 0x4f4270, 0, 0.035, 0, 14));
+      g.add(cyl(0.09, 0.16, 0.14, 0x6a5a8a, 0, 0.13, 0, 12));
+      for (let i = 0; i < 3; i++) { const a = i * 2.094 + 0.5; g.add(ball(0.045, 0xe0bd55, Math.cos(a) * 0.15, 0.24, Math.sin(a) * 0.15)); }
+      g.add(ball(0.1, 0xf6ecff, 0, 0.42, 0, 1, { emissive: 0xb48cf0 }));
+      g.add(ball(0.22, 0xa884ea, 0, 0.42, 0, 1, { transparent: true, opacity: 0.6 }));
+      g.add(ball(0.045, 0xffffff, -0.08, 0.53, 0.12));
     } else if (f.type === 'sign') {
-      g.add(box(0.08, 0.4, 0.08, 0x7a5a36, 0, 0.2, 0));
-      g.add(box(0.66, 0.42, 0.09, f.cross ? 0x6d8fc9 : 0xc79a61, 0, 0.56, 0));
+      // A framed board on a post, under a little roof, with a few lines of writing.
+      const face = f.cross ? 0x6d8fc9 : 0xc79a61, ink = f.cross ? 0x2f4f8a : 0x6b4a2b;
+      g.add(cyl(0.045, 0.06, 0.44, 0x7a5a36, 0, 0.22, 0, 8));
+      g.add(box(0.7, 0.46, 0.07, tint(face, -0.14), 0, 0.58, 0));
+      g.add(box(0.6, 0.36, 0.09, face, 0, 0.58, 0));
+      for (let i = 0; i < 3; i++) g.add(box(0.44 - (i === 2 ? 0.16 : 0), 0.035, 0.1, ink, i === 2 ? -0.08 : 0, 0.68 - i * 0.1, 0));
+      for (const sx of [-1, 1]) { const roof = box(0.44, 0.05, 0.16, 0x7a5a36, sx * 0.19, 0.86, 0); roof.rotation.z = -sx * 0.3; g.add(roof); }
       const sp = sprite('❓', 0.5); sp.position.y = 1.08; g.add(sp); g.userData.icon = sp;
     } else if (f.type === 'plaque') {
-      g.add(box(0.56, 0.6, 0.16, 0xa4acb0, 0, 0.3, 0));
-      const sp = sprite('📖', 0.46); sp.position.y = 0.9; g.add(sp);
+      // A stone lectern with an open book on its slanted top.
+      g.add(box(0.5, 0.08, 0.36, 0x8e969a, 0, 0.04, 0));
+      g.add(box(0.3, 0.4, 0.22, 0xa4acb0, 0, 0.28, 0));
+      const desk = new THREE.Group();
+      desk.add(box(0.62, 0.06, 0.44, 0xb4bcc0, 0, 0, 0));
+      desk.add(box(0.54, 0.03, 0.36, 0x4f6fb0, 0, 0.045, 0));
+      for (const sx of [-1, 1]) {
+        const page = box(0.25, 0.035, 0.32, 0xf7f3e6, sx * 0.13, 0.07, 0); page.rotation.z = sx * 0.12; desk.add(page);
+        for (let i = 0; i < 3; i++) desk.add(box(0.17, 0.012, 0.02, 0x8a8576, sx * 0.13, 0.092, -0.09 + i * 0.08));
+      }
+      desk.add(box(0.03, 0.02, 0.2, 0xd9694a, 0.02, 0.085, 0.14));
+      desk.position.y = 0.56; desk.rotation.x = 0.55; g.add(desk);
     } else if (f.type === 'bell') {
-      g.add(box(0.08, 0.5, 0.08, 0x7a5a36, 0, 0.25, 0));
-      const sp = sprite('🔔', 0.56); sp.position.y = 0.78; g.add(sp);
+      // A bronze bell hung from a post.
+      g.add(cyl(0.05, 0.065, 1.0, 0x7a5a36, -0.22, 0.5, 0, 8));
+      g.add(box(0.44, 0.07, 0.07, 0x7a5a36, -0.04, 0.94, 0));
+      const brace = box(0.24, 0.05, 0.05, 0x7a5a36, -0.13, 0.84, 0); brace.rotation.z = 0.8; g.add(brace);
+      const bell = new THREE.Group();
+      bell.add(lathe([[0, 0], [0.05, 0], [0.085, -0.05], [0.11, -0.17], [0.135, -0.27], [0.185, -0.33], [0.195, -0.36]], 0xe2b33c, 0, 0, 0, { side: THREE.DoubleSide }));
+      const lip = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.018, 6, 18), mat(0xc9962a));
+      lip.rotation.x = Math.PI / 2; lip.position.y = -0.35; bell.add(lip);
+      const loop = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.014, 6, 10), mat(0x4a4038));
+      loop.position.y = 0.03; bell.add(loop);
+      bell.add(ball(0.045, 0x4a4038, 0, -0.37, 0));
+      bell.position.set(0.1, 0.86, 0); bell.rotation.z = 0.12; g.add(bell);
     } else if (f.type === 'lever') {
       const col = f.kind === 'gate' ? LEVER_HEX[f.lever] : PILLAR_HEX;
-      g.add(box(0.56, 0.18, 0.56, col, 0, 0.09, 0));
+      g.add(box(0.64, 0.06, 0.64, tint(col, -0.14), 0, 0.03, 0));
+      g.add(box(0.54, 0.18, 0.54, col, 0, 0.09, 0));
+      g.add(box(0.14, 0.02, 0.42, 0x3a332c, 0, 0.185, 0));
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(ball(0.035, 0xf4efe0, sx * 0.21, 0.18, sz * 0.21));
       const arm = new THREE.Group();
       arm.position.y = 0.16;
       const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.62, 8), mat(0x4a4038));
@@ -411,10 +472,22 @@
     const bw = alongX ? 0.96 : 0.16, bd = alongX ? 0.16 : 0.96;
     inner.add(box(bw, 0.14, bd, col, 0, 0.72, 0));
     inner.add(box(bw, 0.14, bd, col, 0, 0.3, 0));
-    for (let i = -1; i <= 1; i++) inner.add(box(0.1, 0.78, 0.1, col, alongX ? i * 0.32 : 0, 0.39, alongX ? 0 : i * 0.32));
+    // Round bars with a knob on each, between two end posts.
+    for (let i = -1; i <= 1; i++) {
+      const bx = alongX ? i * 0.26 : 0, bz = alongX ? 0 : i * 0.26;
+      inner.add(cyl(0.045, 0.045, 0.84, col, bx, 0.42, bz, 8));
+      inner.add(ball(0.07, tint(col, 0.1), bx, 0.88, bz));
+    }
+    for (const e of [-1, 1]) inner.add(box(0.12, 0.8, 0.12, tint(col, -0.1), alongX ? e * 0.44 : 0, 0.4, alongX ? 0 : e * 0.44));
     if (gt.kind === 'key') {
-      inner.add(box(0.26, 0.24, 0.26, 0xf2c84b, 0, 0.5, 0));
-      const sp = sprite('🔒', 0.4); sp.position.y = 1.1; inner.add(sp);
+      // A padlock, facing down the corridor.
+      const lock = new THREE.Group();
+      lock.add(box(0.28, 0.22, 0.2, 0xf2c84b, 0, 0, 0));
+      const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.028, 6, 12, Math.PI), mat(0xb9bec2));
+      shackle.position.y = 0.11; lock.add(shackle);
+      for (const sz of [-1, 1]) { lock.add(ball(0.035, 0x3a332c, 0, 0.02, sz * 0.1)); lock.add(box(0.03, 0.07, 0.02, 0x3a332c, 0, -0.03, sz * 0.1)); }
+      lock.position.y = 0.5; if (!alongX) lock.rotation.y = Math.PI / 2;
+      inner.add(lock);
     }
     g.add(inner); g.userData.inner = inner;
     return g;
@@ -438,16 +511,30 @@
   function toolModel(col) {
     const g = new THREE.Group();
     if (col === 0) {
-      const shaft = box(0.06, 0.7, 0.06, 0x8f5f2c, 0, 0.1, 0); shaft.rotation.z = 0.35; g.add(shaft);
-      g.add(box(0.26, 0.05, 0.14, 0x8d9088, -0.2, 0.42, 0));
+      // A hoe: a turned shaft, an iron socket and an angled blade.
+      const hoe = new THREE.Group();
+      hoe.add(cyl(0.028, 0.036, 0.74, 0x8f5f2c, 0, 0, 0, 8));
+      hoe.add(ball(0.04, 0x6b4a22, 0, -0.37, 0));
+      hoe.add(cyl(0.045, 0.045, 0.1, 0x6f7370, 0, 0.34, 0, 8));
+      const neck = box(0.14, 0.035, 0.04, 0x6f7370, -0.06, 0.36, 0); hoe.add(neck);
+      const blade = box(0.035, 0.2, 0.22, 0xaeb4b0, -0.14, 0.28, 0); blade.rotation.z = 0.3; hoe.add(blade);
+      const edge = box(0.036, 0.04, 0.22, 0xdfe4e1, -0.165, 0.19, 0); edge.rotation.z = 0.3; hoe.add(edge);
+      hoe.position.y = 0.1; hoe.rotation.z = 0.35; g.add(hoe);
     } else {
       const hex = FLOWER_HEX[col];
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.26, 12), mat(hex));
-      g.add(body);
-      const spout = box(0.06, 0.3, 0.06, hex, 0.24, 0.06, 0); spout.rotation.z = -0.9; g.add(spout);
-      g.add(box(0.12, 0.04, 0.12, 0xf4efe0, 0.36, 0.16, 0));
-      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 6, 12), mat(0xf4efe0));
-      handle.position.set(-0.18, 0.02, 0); g.add(handle);
+      // A watering can: banded body, tapering spout with a rose, and two handles.
+      const pale = tint(hex, 0.13), cream = 0xf4efe0;
+      g.add(cyl(0.15, 0.17, 0.26, hex, 0, 0, 0, 16));
+      g.add(cyl(0.158, 0.168, 0.05, pale, 0, -0.02, 0, 16));
+      g.add(cyl(0.13, 0.13, 0.012, 0x6fb7d9, 0, 0.126, 0, 16));
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.016, 6, 18), mat(pale));
+      rim.rotation.x = Math.PI / 2; rim.position.y = 0.13; g.add(rim);
+      const spout = cyl(0.024, 0.048, 0.34, hex, 0.26, 0.05, 0, 8); spout.rotation.z = -0.9; g.add(spout);
+      const rose = cyl(0.085, 0.035, 0.06, cream, 0.405, 0.165, 0, 12); rose.rotation.z = -0.9; g.add(rose);
+      const back = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.024, 6, 14), mat(cream));
+      back.position.set(-0.18, 0.02, 0); g.add(back);
+      const top = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.02, 6, 14, Math.PI), mat(cream));
+      top.position.set(0, 0.12, 0); g.add(top);
     }
     return g;
   }
@@ -481,11 +568,20 @@
     }
     for (let col = 1; col <= 3; col++) {
       patch(C.SPROUT + col, (g) => {
+        // Seedlings: a short stem, a pair of leaves and a closed bud in the first can's colour.
+        const RB = C.makeRng(b.c * 31 + 50 + col), sink = fsink = { balls: [], stems: [] };
         for (const [fx, fz] of spots) {
-          g.add(box(0.1, 0.03, 0.04, 0x5aa864, fx, 0.07, fz, FLOWERY));
-          g.add(box(0.04, 0.03, 0.1, 0x5aa864, fx, 0.08, fz, FLOWERY));
-          g.add(box(0.04, 0.04, 0.04, FLOWER_HEX[col], fx, 0.11, fz, FLOWERY));
+          const a = RB.r() * 6.28, k = 0.85 + RB.r() * 0.5, h = 0.07 + RB.r() * 0.06;
+          sink.stems.push({ x: fx, y: h / 2, z: fz, sx: 0.018, sy: h, sz: 0.018, col: new THREE.Color(0x4f9a57) });
+          for (let j = 0; j < 2; j++) {
+            const aa = a + j * Math.PI + (RB.r() - 0.5) * 0.6;
+            fpart(j ? 0x5aa864 : 0x6dbb6a, fx + Math.cos(aa) * 0.05 * k, h - 0.005, fz + Math.sin(aa) * 0.05 * k, 0.06 * k, 0.012, 0.03 * k, -aa);
+          }
+          fpart(FLOWER_HEX[col], fx, h + 0.03, fz, 0.028 * k, 0.038 * k, 0.028 * k);
         }
+        fsink = null;
+        ivyBatch(g, new THREE.SphereGeometry(1, 7, 5), sink.balls);
+        ivyBatch(g, new THREE.BoxGeometry(1, 1, 1), sink.stems);
       });
     }
     bedMesh.push({ b, patches });
@@ -717,10 +813,15 @@
   }
   function keyModel(id) {
     const g = new THREE.Group(), hex = KEY_HEX[id];
-    const ringM = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.05, 8, 16), mat(hex));
+    const dark = tint(hex, -0.12);
+    const ringM = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.045, 8, 18), mat(hex));
     ringM.position.y = 0.2; g.add(ringM);
-    g.add(box(0.07, 0.34, 0.07, hex, 0, -0.1, 0));
-    g.add(box(0.16, 0.07, 0.07, hex, 0.08, -0.22, 0));
+    g.add(ball(0.055, dark, 0, 0.06, 0));
+    g.add(cyl(0.034, 0.034, 0.36, hex, 0, -0.12, 0, 8));
+    g.add(cyl(0.046, 0.046, 0.03, dark, 0, -0.02, 0, 8));
+    g.add(box(0.14, 0.05, 0.05, hex, 0.07, -0.27, 0));
+    g.add(box(0.09, 0.05, 0.05, hex, 0.045, -0.19, 0));
+    g.add(box(0.04, 0.05, 0.05, dark, 0.12, -0.23, 0));
     return g;
   }
   function shearsModel() {
@@ -1320,6 +1421,7 @@
   const mesh = (geo, material, x, y, z) => { const m = new THREE.Mesh(geo, material); m.position.set(x, y, z); return m; };
   const cyl = (rt, rb, h, color, x, y, z, seg, opts) => mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 14), mat(color, opts), x, y, z);
   const ball = (r, color, x, y, z, sy, opts) => { const m = mesh(new THREE.SphereGeometry(r, 12, 9), mat(color, opts), x, y, z); if (sy) m.scale.y = sy; return m; };
+  const lathe = (pts, color, x, y, z, opts) => mesh(new THREE.LatheGeometry(pts.map((p) => new THREE.Vector2(p[0], p[1])), 18), mat(color, opts), x, y, z);
   const cone = (r, h, color, x, y, z, seg) => mesh(new THREE.ConeGeometry(r, h, seg || 12), mat(color), x, y, z);
   const HEDGY = { tex: 'hedge', sway: BUSH }, WOODY = { sway: BUSH }, REEDY = { sway: 0.2 }, FLOWERY = { sway: BLOOM };
   const BIG = {
@@ -1573,9 +1675,25 @@
         }
         if (L.pond[c]) {
           sbox(0.96, 0.05, 0.96, 0x6fb7d9, x, 0.0, y, 'water');
-          sball(0.1, 0x4f9a55, x - 0.2, 0.02, y + 0.15);
+          // Lily pads, one in flower, and pebbles round the rim.
+          for (let i = 0, n = 2 + ((R.r() * 2) | 0); i < n; i++) {
+            const lx = x + f(-0.3, 0.3), lz = y + f(-0.3, 0.3), pr = f(0.08, 0.13);
+            fpart(i % 2 ? 0x4f9a55 : 0x62ad5a, lx, 0.028, lz, pr, 0.008, pr * 0.9, f(0, 3));
+            if (i === 0) { fpart(0xf6c9dc, lx, 0.05, lz, 0.045, 0.022, 0.045); fpart(0xfff3f8, lx, 0.062, lz, 0.028, 0.02, 0.028); fpart(0xf2c230, lx, 0.076, lz, 0.012, 0.01, 0.012); }
+          }
+          for (let i = 0; i < 7; i++) {
+            const side = (R.r() * 4) | 0, along = f(-0.46, 0.46), pr = f(0.04, 0.07);
+            inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + (side === 0 ? -0.46 : side === 1 ? 0.46 : along), 0.02, y + (side === 2 ? -0.46 : side === 3 ? 0.46 : along), pr, pr * 0.6, pr);
+          }
         }
-        if (L.moss[c]) sbox(0.9, 0.05, 0.9, 0x355e33, x, 0.0, y);
+        if (L.moss[c]) {
+          // A dark slick patch, heaped with cushions of moss.
+          sbox(0.92, 0.04, 0.92, 0x2f5a30, x, 0.0, y);
+          for (let i = 0; i < 16; i++) {
+            const pr = f(0.07, 0.17);
+            fpart([0x355e33, 0x3f7a3a, 0x4c8c45, 0x2f6a35, 0x5a9a4a][(R.r() * 5) | 0], x + f(-0.37, 0.37), 0.02, y + f(-0.37, 0.37), pr, f(0.03, 0.055), pr * f(0.7, 1), f(0, 3));
+          }
+        }
         if (L.arrow[c] >= 0) {
           sbox(0.9, 0.04, 0.9, 0xe2a04a, x, 0.0, y);
           const ar = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.74), new THREE.MeshBasicMaterial({ map: arrowTex(), transparent: true, depthWrite: false }));
