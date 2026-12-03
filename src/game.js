@@ -96,21 +96,43 @@
   gradMap.minFilter = gradMap.magFilter = THREE.NearestFilter; gradMap.needsUpdate = true;
   // The breeze. Every swaying material reads the same clock and direction, so the whole garden
   // leans together and gusts roll across it downwind. opts.sway is how far a plant bends per unit
-  // of height; opts.water makes a textured surface ripple.
+  // of height; opts.water makes a textured surface ripple. opts.flow = [x, z] makes the water run that
+  // way instead: streaks slide downstream, with broken foam along both banks.
   const wind = { time: { value: 0 }, dir: { value: new THREE.Vector2(1, 0) } };
   function mat(color, opts) {
     const key = color + JSON.stringify(opts || {});
     if (matCache[key]) return matCache[key];
     const o = Object.assign({ color, gradientMap: gradMap }, opts || {});
-    const sway = o.sway || 0, water = !!o.water, mass = !!o.mass;
-    delete o.sway; delete o.water; delete o.mass;
+    const sway = o.sway || 0, water = !!o.water, mass = !!o.mass, flow = o.flow;
+    delete o.sway; delete o.water; delete o.mass; delete o.flow;
     if (o.tex) { o.map = themeTex[o.tex]; delete o.tex; }
     const m = new THREE.MeshToonMaterial(o);
     if (sway || water) {
       m.onBeforeCompile = (sh) => {
         sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir;
         if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, mass));
-        if (water) {
+        if (water && flow) {
+          // The top of a box maps u along x and v against z. Along the flow the texture keeps its
+          // scale, so it joins up from tile to tile; across it, it is squeezed into long streaks.
+          sh.fragmentShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.fragmentShader.replace('#include <map_fragment>', [
+            '#ifdef USE_MAP',
+            '  vec2 rgF = vec2( ' + flow[0].toFixed(1) + ', ' + (-flow[1]).toFixed(1) + ' );',
+            '  float rgAl = dot( vUv, rgF ), rgAc = fract( dot( vUv, vec2( -rgF.y, rgF.x ) ) );',
+            '  float rgWob = sin( uTime * 1.1 + rgAl * 6.2832 ) * 0.02;',
+            '  vec4 rgA = texture2D( map, vec2( rgAl - uTime * 0.3, rgAc * 2.0 + rgWob ) );',
+            '  vec4 rgB = texture2D( map, vec2( rgAl * 2.0 - uTime * 0.55, rgAc * 3.0 + 0.37 - rgWob ) );',
+            '  float rgR = rgA.r * rgB.r;',
+            '  float rgEdge = min( rgAc, 1.0 - rgAc ), rgBank = smoothstep( 0.0, 0.2, rgEdge );',
+            '  diffuseColor.rgb *= ( 0.68 + 0.5 * rgR * rgR * rgR * rgR ) * ( 0.78 + 0.22 * rgBank );',
+            '  diffuseColor.rgb += vec3( 0.2 ) * smoothstep( 0.95, 1.0, rgA.r ) * rgBank;',
+            // Foam streaks in six lanes, each at its own pace: bright at the downstream end, fading upstream.
+            '  float rgLaneF = rgAc * 6.0, rgHash = fract( sin( floor( rgLaneF ) * 12.9898 + 4.1 ) * 43758.5453 );',
+            '  float rgQ = fract( rgAl - uTime * ( 0.35 + 0.3 * rgHash ) + rgHash * 5.0 );',
+            '  float rgMid = abs( fract( rgLaneF ) - 0.5 + 0.18 * sin( rgAl * 6.2832 + rgHash * 6.0 ) );',
+            '  diffuseColor.rgb += vec3( 0.32 ) * smoothstep( 0.1, 0.62, rgQ ) * ( 1.0 - smoothstep( 0.62, 0.7, rgQ ) ) * ( 1.0 - smoothstep( 0.05, 0.17, rgMid ) ) * rgBank;',
+            '  diffuseColor.rgb += vec3( 0.3 ) * ( 1.0 - smoothstep( 0.02, 0.07, rgEdge ) ) * smoothstep( 0.35, 0.6, sin( rgAl * 12.5664 - uTime * 3.4 + rgAc * 9.0 ) * 0.5 + 0.5 );',
+            '#endif'].join('\n'));
+        } else if (water) {
           sh.fragmentShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.fragmentShader.replace('#include <map_fragment>', [
             '#ifdef USE_MAP',
             '  vec4 rgA = texture2D( map, vUv + uWind * uTime * 0.05 + vec2( 0.0, sin( uTime * 0.7 + vUv.x * 9.0 ) * 0.012 ) );',
@@ -120,7 +142,7 @@
             '#endif'].join('\n'));
         }
       };
-      m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '') + (mass ? 'm' : '');
+      m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '') + (mass ? 'm' : '') + (flow ? 'f' + flow.join() : '');
     }
     return (matCache[key] = m);
   }
@@ -1713,11 +1735,16 @@
         sbox(1, 0.2, 1, th.room[0][(x + y) % 2], x, -0.1, y, 'grass');
       } else if (t === T.HEDGE && lowCell.has(c)) {
         if (plan.stream.includes(c)) {
-          sbox(1, 0.1, 1, shade(th.stone, 0.8), x, -0.15, y);
-          sbox(1, 0.07, 1, th.water, x, -0.065, y, 'water');
-          if (R.r() < 0.6) { const pr = f(0.09, 0.15); inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + f(-0.38, 0.38), -0.02, y + f(-0.38, 0.38), pr, pr * 0.6, pr); }
-          if (R.r() < 0.35) { const lx = x + f(-0.25, 0.25), lz = y + f(-0.25, 0.25); sbox(0.26, 0.02, 0.26, th.leaf, lx, -0.02, lz); sball(0.06, th.acc[0], lx, 0.01, lz); }
-          if (R.r() < 0.3) { const rh = f(0.3, 0.55); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), x + f(-0.4, 0.4), rh / 2 - 0.03, y + f(-0.4, 0.4), 0.04, rh, 0.04); }
+          // A stone-lined channel: the water lies well below the banks and runs one way along it.
+          const st = plan.stream, alongX = st[1] - st[0] === 1, dir = C.mix(L.seed, 0x57, 3) & 1 ? 1 : -1;
+          const flow = alongX ? [dir, 0] : [0, dir], lvl = -0.15;
+          sbox(1, 0.03, 1, shade(th.stone, 0.8), x, -0.195, y);
+          inst('flow' + flow, () => new THREE.BoxGeometry(1, 0.03, 1), () => mat(th.water, { tex: 'water', water: true, flow }), x, lvl - 0.015, y);
+          for (const e of [-1, 1]) sbox(alongX ? 1 : 0.07, 0.19, alongX ? 0.07 : 1, shade(th.stone, 1.05), x + (alongX ? 0 : e * 0.465), -0.095, y + (alongX ? e * 0.465 : 0));
+          for (const [end, e] of [[st[0], -1], [st[st.length - 1], 1]]) if (c === end) sbox(alongX ? 0.07 : 1, 0.19, alongX ? 1 : 0.07, shade(th.stone, 0.95), x + (alongX ? e * 0.465 : 0), -0.095, y + (alongX ? 0 : e * 0.465));
+          if (R.r() < 0.6) { const pr = f(0.09, 0.15); inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + f(-0.3, 0.3), lvl, y + f(-0.3, 0.3), pr, pr * 0.6, pr); }
+          if (R.r() < 0.35) { const lx = x + f(-0.2, 0.2), lz = y + f(-0.2, 0.2); fpart(th.leaf, lx, lvl + 0.006, lz, 0.13, 0.008, 0.12, f(0, 3)); fpart(th.acc[0], lx, lvl + 0.03, lz, 0.045, 0.025, 0.045); fpart(0xf2c230, lx, lvl + 0.05, lz, 0.014, 0.012, 0.014); }
+          if (R.r() < 0.3) { const rh = f(0.3, 0.55), side = R.r() < 0.5 ? -0.36 : 0.36, run = f(-0.4, 0.4); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), x + (alongX ? run : side), rh / 2 + lvl, y + (alongX ? side : run), 0.04, rh, 0.04); }
         } else {
           sbox(1, 0.2, 1, th.grass, x, -0.1, y, 'grass');
           sbox(0.9, 0.1, 0.9, th.wall, x, 0.05, y, 'wall');
