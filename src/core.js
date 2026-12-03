@@ -77,6 +77,8 @@
   };
   const IVY_PURE = ['ivylen', 'ivyturn', 'ivyrow', 'ivyrock', 'ivylonger', 'ivybloom', 'ivytip', 'ivystart', 'ivyflower'];
   const BED_PURE = ['bedcount', 'bedrow', 'bloom', 'bedkinds', 'bedmatch', 'blended', 'sprouts', 'bedhue'];
+  // Statue clues that count rows or lines from a wall; a level holds at most one per two plots.
+  const ROW_COUNTING = ['rowcount', 'colcount', 'ownrow', 'owncol'];
   const CROSS_TYPES = ['row', 'north', 'samecolor', 'morefl', 'colx', 'sumfl'];
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
 
@@ -1040,6 +1042,8 @@
     const chosen = [], usedTypes = new Set(), pos = target.slice();
     // Favour clue types this garden has not used yet, so one kind of sign does not take over.
     const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
+    // Statue clues that count rows or lines from a wall tire quickly: one per two plots at most.
+    const rowCap = Math.ceil(n / 2), capped = (c) => ROW_COUNTING.includes(c.t) && chosen.filter((x) => ROW_COUNTING.includes(x.t)).length >= rowCap;
     // In plots with flowerbeds, lean gently towards as many clues about the beds alone as about the statues.
     // kind: +1 about statues, -1 about beds alone, 0 about both. Gardens without beds are untouched.
     const bedRoom = L.rooms.map((rm) => rm.beds.length > 0 || rm.ivies.length > 0);
@@ -1064,7 +1068,7 @@
       for (let guard = 0; guard < 6 && V.length > K; guard++) {
         const opts = [], ws = [];
         for (const c of mine) {
-          if (chosen.includes(c)) continue;
+          if (chosen.includes(c) || capped(c)) continue;
           let v = 0;
           for (const a of V) if (sat(r, a, c)) v++;
           if (v >= V.length || v < 2) continue;
@@ -1093,7 +1097,7 @@
       const first = (c) => c.cross || (kindOf(c.t) === -1 && (bal > 0 || (bal === 0 && crossed)));
       for (const pass of [true, false]) {
         for (const c of cands) {
-          if (first(c) !== pass || chosen.includes(c)) continue;
+          if (first(c) !== pass || chosen.includes(c) || capped(c)) continue;
           const v = countSolutions(L, RD, chosen.concat([c]), target, 2000).count;
           if (v >= now) continue;
           opts.push(c);
@@ -1687,7 +1691,7 @@
   }
 
   const Core = {
-    T, MECH, GADGET, FLOWERS, COLOUR_NAMES, SPROUT, isBloom, bloomAt, wrapper, ivyPath, ivyLen, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
+    T, MECH, GADGET, FLOWERS, COLOUR_NAMES, SPROUT, isBloom, bloomAt, wrapper, ivyPath, ivyLen, ANIMALS, CLUE_TYPES, ROW_COUNTING, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
     makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
     evalClue, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
   };

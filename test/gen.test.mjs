@@ -73,6 +73,8 @@ for (let n = 1; n <= count; n++) {
   if (!bad && pos.join() !== L.target.join()) bad = 'solution misses target';
   if (!bad && !L.clues.every((c) => C.evalClue(L, pos, c))) bad = 'clues false at target';
   if (!bad && L.clues.every((c) => C.evalClue(L, C.startPos(L), c))) bad = 'solved at start';
+  // Statue clues that count rows or lines from a wall: at most one per two plots.
+  if (!bad && L.clues.filter((c) => C.ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many row-counting clues';
   if (!bad && L.toolCols.length) {
     withTools++;
     const beds = L.rooms.flatMap((rm) => rm.beds), ivies = L.rooms.flatMap((rm) => rm.ivies);

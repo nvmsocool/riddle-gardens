@@ -3044,6 +3044,27 @@
   });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('belt').addEventListener(ev, slotUp);
   $('belt').addEventListener('contextmenu', (e) => e.preventDefault());
+  // The bell button: a way out for a gardener stuck inside a plot. It rings the plot's bell from
+  // wherever they stand, then sets them down at the plot's gate.
+  function plotHere() {
+    const pc = myCtx().pc;
+    return L && L.cells[pc] === T.FLOOR && L.roomOf[pc] >= 0 ? L.roomOf[pc] : -1;
+  }
+  function ringFromAfar() {
+    const r = plotHere();
+    if (!L || r < 0 || won || anims.length || net.pending || !$('veil').hidden) return;
+    if (net.role !== 'guest' && !roomUndo[r].length) { toast('Nothing to take back. The ' + L.rooms[r].name + ' Garden is as you found it.'); return; }
+    const f = L.fixtures.find((x) => x.type === 'bell' && x.room === r), door = L.rooms[r].doorCell;
+    if (net.role === 'guest') {
+      // The host checks a request against a tile beside the bell, so ask from there.
+      const stand = [f.cell - L.W, f.cell + 1, f.cell + L.W, f.cell - 1].find((q) => L.cells[q] === T.FLOOR);
+      if (stand === undefined) return;
+      sendReq({ k: 'act', pc: stand, f: dirTo(stand, f.cell) });
+    } else exec({ t: 'bell', f }, myCtx(), true);
+    pl.x = cellX(door); pl.z = cellY(door);
+    toast('The bell takes back the last move here, and you are back at the gate.');
+  }
+  $('ring').addEventListener('click', ringFromAfar);
   $('book').addEventListener('click', () => { if ($('notes').hidden) showNotes(); else $('notes').hidden = true; });
   $('notesClose').addEventListener('click', () => { $('notes').hidden = true; });
   $('notesBack').addEventListener('click', () => showNotes('menu'));
@@ -3289,6 +3310,8 @@
       m.userData.inner.position.y = m.userData.base + Math.sin(now / 420 + i) * 0.06;
     });
 
+    const ringOff = frozen || won || plotHere() < 0;
+    if ($('ring').hidden !== ringOff) $('ring').hidden = ringOff;
     const a = frozen || won ? null : probe();
     const btn = $('act');
     const mine = myItem(), toy = !a && !frozen && !won && mine >= 0 && items[mine].kind === 'toy' && st.held < 0;
