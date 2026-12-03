@@ -2370,7 +2370,7 @@
   let ivyMesh = [];
   function buildIvy(iv) {
     const x = cellX(iv.root), y = cellY(iv.root), hex = IVY_HEX[iv.name];
-    sbox(0.5, 0.12, 0.5, 0x6b4a2b, x, 0.06, y);
+    sbox(0.7, 0.04, 0.7, 0x5d4126, x, 0.02, y);
     const g = new THREE.Group();
     world.add(g);
     ivyMesh.push({ iv, g, v: -1, at: -2, hex });
@@ -2381,20 +2381,102 @@
     if (v === im.v && at === im.at) return;
     im.v = v; im.at = at;
     for (const ch of im.g.children.slice()) { im.g.remove(ch); ch.geometry.dispose(); }
-    const R = C.makeRng(im.iv.root * 7 + 3), leaf = (lx, ly, lz) => im.g.add(box(0.13, 0.04, 0.1, im.hex, lx, ly, lz, FLOWERY));
-    // Leaves on the root, then a stem and leaves along every grown step.
-    for (let k = 0; k < 5; k++) leaf(cellX(im.iv.root) + (R.r() - 0.5) * 0.5, 0.14 + R.r() * 0.08, cellY(im.iv.root) + (R.r() - 0.5) * 0.5);
+    // Every part draws from a random stream seeded by where it grows, so a vine keeps its shape
+    // when the ivy grows past it or is cut back to it.
+    const leaves = [], flowers = [], hearts = [], root = im.iv.root;
+    const vine = (R, pts, r) => ivyVine(im.g, R, pts, r, im.hex, leaves, flowers, hearts);
+    // The root: a low tangle of looping vines, thick with leaves and tiny flowers.
+    {
+      const R = C.makeRng(root * 7 + 3), rx = cellX(root), rz = cellY(root);
+      const mound = (rad) => 0.05 + (0.4 - rad) * 0.38;
+      for (let k = 0, n = 5 + ((R.r() * 2) | 0); k < n; k++) {
+        let a = R.r() * Math.PI * 2;
+        const pts = [];
+        for (let j = 0, m = 5 + ((R.r() * 3) | 0); j < m; j++) {
+          const rad = 0.08 + R.r() * 0.32;
+          pts.push([rx + Math.cos(a) * rad, mound(rad) + R.r() * 0.05, rz + Math.sin(a) * rad]);
+          a += (0.7 + R.r() * 1.1) * (k % 2 ? 1 : -1);
+        }
+        vine(R, pts, 0.016 + R.r() * 0.014);
+      }
+      for (let k = 0; k < 26; k++) {
+        const a = R.r() * Math.PI * 2, rad = Math.sqrt(R.r()) * 0.38;
+        leaves.push(ivyLeaf(R, rx + Math.cos(a) * rad, mound(rad) + 0.02, rz + Math.sin(a) * rad));
+      }
+      for (let k = 0, n = 8 + ((R.r() * 4) | 0); k < n; k++) {
+        const a = R.r() * Math.PI * 2, rad = Math.sqrt(R.r()) * 0.34;
+        ivyFlower(R, rx + Math.cos(a) * rad, mound(rad) + 0.06, rz + Math.sin(a) * rad, im.hex, flowers, hearts);
+      }
+    }
+    // Each grown step: two or three vines wander side by side to the next tile.
     for (let i = 1; i < cells.length; i++) {
+      const R = C.makeRng(root * 7 + cells[i] * 131 + i * 17);
       const ax = cellX(cells[i - 1]), az = cellY(cells[i - 1]), bx = cellX(cells[i]), bz = cellY(cells[i]);
-      const along = ax !== bx;
-      im.g.add(box(along ? 1.0 : 0.07, 0.05, along ? 0.07 : 1.0, 0x3f6b37, (ax + bx) / 2, 0.04, (az + bz) / 2, FLOWERY));
-      for (let k = 0; k < 4; k++) leaf((ax + bx) / 2 + (along ? (R.r() - 0.5) : (R.r() - 0.5) * 0.3), 0.07, (az + bz) / 2 + (along ? (R.r() - 0.5) * 0.3 : (R.r() - 0.5)));
+      const px = az - bz, pz = bx - ax;   // across the step
+      for (let k = 0, n = 2 + (R.r() < 0.6 ? 1 : 0); k < n; k++) {
+        const lane = (k - (n - 1) / 2) * 0.16 + (R.r() - 0.5) * 0.08, pts = [];
+        for (let j = 0; j <= 4; j++) {
+          const t = j / 4, sway = (j === 0 || j === 4 ? 0.5 : 1) * (lane + (R.r() - 0.5) * 0.22);
+          pts.push([ax + (bx - ax) * t + px * sway, 0.03 + R.r() * 0.05, az + (bz - az) * t + pz * sway]);
+        }
+        vine(R, pts, 0.012 + R.r() * 0.012);
+        for (let f = 0, nf = 1 + ((R.r() * 2) | 0); f < nf; f++) {
+          const t = 0.15 + R.r() * 0.7, s = (R.r() - 0.5) * 0.2;
+          ivyFlower(R, ax + (bx - ax) * t + px * (lane + s), 0.1, az + (bz - az) * t + pz * (lane + s), im.hex, flowers, hearts);
+        }
+      }
     }
-    // A wrapped statue: leaves climb around it.
-    if (at >= 0) for (let k = 0; k < 14; k++) {
-      const a = R.r() * Math.PI * 2;
-      leaf(cellX(tip) + Math.cos(a) * 0.3, 0.12 + R.r() * 0.75, cellY(tip) + Math.sin(a) * 0.3);
+    // A wrapped statue: vines spiral up around it.
+    if (at >= 0) {
+      const R = C.makeRng(root * 7 + tip * 131 + 99), tx = cellX(tip), tz = cellY(tip);
+      for (let k = 0; k < 3; k++) {
+        const a0 = R.r() * Math.PI * 2, turns = (1.2 + R.r() * 0.8) * (k % 2 ? 1 : -1), top = 0.6 + R.r() * 0.3, pts = [];
+        for (let j = 0; j <= 12; j++) {
+          const t = j / 12, a = a0 + t * turns * Math.PI * 2, rad = 0.3 + (R.r() - 0.5) * 0.05;
+          pts.push([tx + Math.cos(a) * rad, 0.04 + t * top, tz + Math.sin(a) * rad]);
+        }
+        vine(R, pts, 0.014 + R.r() * 0.01);
+      }
     }
+    ivyBatch(im.g, new THREE.SphereGeometry(1, 6, 4), leaves);
+    ivyBatch(im.g, new THREE.IcosahedronGeometry(1, 0), flowers);
+    ivyBatch(im.g, new THREE.SphereGeometry(1, 5, 4), hearts);
+  }
+  const IVY_LEAF = [0x3f7d3a, 0x4f9a46, 0x2f6a35, 0x5aa850, 0x6f9c3e, 0x3c8a52];
+  const IVY_STEM = [0x4a5e2e, 0x3f6b37, 0x5b5a34, 0x46703a];
+  // One leaf: a flattened, tilted ellipsoid in a slightly varied green.
+  function ivyLeaf(R, x, y, z) {
+    const s = 0.045 + R.r() * 0.045;
+    return { x, y, z, rx: (R.r() - 0.5) * 0.8, ry: R.r() * Math.PI * 2, rz: (R.r() - 0.5) * 0.8, sx: s, sy: s * 0.22, sz: s * 0.6,
+      col: new THREE.Color(IVY_LEAF[(R.r() * IVY_LEAF.length) | 0]).offsetHSL((R.r() - 0.5) * 0.03, 0, (R.r() - 0.5) * 0.08) };
+  }
+  // One tiny flower in the ivy's colour, with a pale heart.
+  function ivyFlower(R, x, y, z, hex, flowers, hearts) {
+    const s = 0.028 + R.r() * 0.014;
+    flowers.push({ x, y, z, ry: R.r() * Math.PI, sx: s, sy: s * 0.45, sz: s, col: new THREE.Color(hex).offsetHSL(0, 0, (R.r() - 0.5) * 0.1) });
+    hearts.push({ x, y: y + s * 0.4, z, sx: s * 0.4, sy: s * 0.4, sz: s * 0.4, col: new THREE.Color(0xf4e27a) });
+  }
+  // One vine: a tube along a smooth curve through pts, with leaves along both sides.
+  function ivyVine(g, R, pts, r, hex, leaves, flowers, hearts) {
+    const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 5, r, 5, false), mat(IVY_STEM[(R.r() * IVY_STEM.length) | 0], FLOWERY)));
+    const len = curve.getLength(), n = Math.max(2, Math.round(len * (6 + R.r() * 6)));
+    for (let k = 0; k < n; k++) {
+      const t = (k + R.r()) / n, p = curve.getPointAt(t), d = curve.getTangentAt(t), side = (k % 2 ? 1 : -1) * (0.03 + R.r() * 0.03);
+      leaves.push(ivyLeaf(R, p.x - d.z * side, p.y + 0.012, p.z + d.x * side));
+    }
+    if (R.r() < 0.35) { const p = curve.getPointAt(0.2 + R.r() * 0.6); ivyFlower(R, p.x, p.y + 0.03, p.z, hex, flowers, hearts); }
+  }
+  // Leaves and flowers go in one instanced mesh each, coloured per instance.
+  function ivyBatch(g, geo, list) {
+    if (!list.length) { geo.dispose(); return; }
+    const m = new THREE.InstancedMesh(geo, mat(0xffffff, FLOWERY), list.length), d = new THREE.Object3D();
+    list.forEach((q, i) => {
+      d.position.set(q.x, q.y, q.z); d.rotation.set(q.rx || 0, q.ry || 0, q.rz || 0); d.scale.set(q.sx, q.sy, q.sz);
+      d.updateMatrix(); m.setMatrixAt(i, d.matrix); m.setColorAt(i, q.col);
+    });
+    m.frustumCulled = false;   // three r128 would cull by the bounds of one unit instance
+    g.add(m);
   }
   // ---------- gardeners ----------
   const PLAYER_HEX = [0xd9694a, 0x4f7fd9, 0x8a5fc9, 0x2bb3a3, 0xd15fa8, 0xe2a04a, 0x5a8f3c, 0x59607a];
