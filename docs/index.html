@@ -4558,11 +4558,50 @@
     return null;
   }
 
+  // How each plot (its statues and its pillar lever) should look before each step of its stored solution,
+  // replayed once per garden.
+  let planSnaps = null, planSnapsOf = null;
+  function snapsOf(r) {
+    if (planSnapsOf !== L) {
+      planSnapsOf = L; planSnaps = [];
+      let pos = C.startPos(L), lever = L.lever0.slice();
+      L.solution.forEach((moves, rr) => {
+        const take = () => L.rooms[rr].slots.map((q) => pos[q]).join() + '|' + lever[rr];
+        const list = [take()];
+        for (const m of moves) {
+          const res = C.act(L, pos, lever, m.t === 'carry' ? { t: 'put', s: m.s, c: m.c } : m, m.n);
+          if (!res) break;
+          pos = res.pos; lever = res.lever; list.push(take());
+        }
+        planSnaps[rr] = list;
+      });
+    }
+    return planSnaps[r];
+  }
+  const roomSolved = (r) => L.rooms[r].slots.every((q) => st.pos[q] === L.target[q]);
+
   // What the solver wants to do next: { stands, target, expect, need } or null when there is nothing left.
+  // The solver never stops: once every plot is solved it keeps watching, and goes back to any plot
+  // someone has disturbed. A plot that no longer looks the way its solution expects is rung back to
+  // its start with the bell and solved again (the bell often puts a single stray move right by itself).
   function solverGoal(bot) {
-    while (bot.room < L.rooms.length) {
+    for (let guard = 0; guard < 4 * L.rooms.length + 4; guard++) {
+      if (carriedBy(bot.key) < 0 && (bot.room >= L.rooms.length || (bot.step === 0 && roomSolved(bot.room)))) {
+        const next = L.rooms.findIndex((_, r) => !roomSolved(r));
+        if (next < 0) { bot.room = L.rooms.length; return null; }
+        if (next !== bot.room) { bot.room = next; bot.step = 0; bot.fresh = true; }
+      }
       const r = bot.room, room = L.rooms[r], plan = L.solution[r];
-      if (bot.step === 0 && carriedBy(bot.key) < 0 && room.slots.every((q) => st.pos[q] === L.target[q])) { bot.room++; bot.fresh = true; continue; }
+      if (bot.step === 0 && carriedBy(bot.key) < 0 && roomSolved(r)) continue;
+      // Someone else moved things. If the plot now looks like some step of the solution (a player or
+      // another solver helping), carry on from there; if not, start the plot over.
+      if (carriedBy(bot.key) < 0) {
+        const now = room.slots.map((q) => st.pos[q]).join() + '|' + st.lever[r], snaps = snapsOf(r);
+        if (now !== snaps[bot.step] || bot.fresh) {
+          const k = snaps.lastIndexOf(now);
+          if (k >= 0) { bot.step = k; bot.fresh = false; } else { bot.step = 0; bot.fresh = true; }
+        }
+      }
       if (bot.fresh) {
         // The stored solution starts from the plot as it first was. Ring the bell until it is.
         if (!roomUndo[r].length) { bot.fresh = false; bot.step = 0; }
@@ -4572,7 +4611,7 @@
         }
       }
       const m = plan[bot.step];
-      if (!m) { if (room.slots.every((q) => st.pos[q] === L.target[q])) { bot.room++; bot.step = 0; bot.fresh = true; continue; } bot.fresh = true; bot.fails++; return null; }
+      if (!m) { bot.step = 0; bot.fresh = true; if (roomSolved(r)) continue; bot.fails++; return null; }
       if (m.t === 'move') return { stands: [m.n], target: m.n + C.dirStep(L, m.d), expect: 'move', need: -1 };
       if (m.t === 'carry') {
         if (st.carry[m.s] === bot.key) return { stands: [m.n], target: m.c, expect: 'put', need: -1, keep: false };
@@ -4602,7 +4641,7 @@
     }
     if (bot.fails > 8) { bot.fails = 0; bot.cool = 5; return; }
     const goal = solverGoal(bot);
-    if (!goal) { if (bot.room >= L.rooms.length) bot.done = true; bot.cool = 1; return; }
+    if (!goal) { bot.done = bot.room >= L.rooms.length; bot.cool = 1; return; }
     const step = botPlan(bot, goal.stands, goal.need);
     if (!step) { bot.cool = 1.2; bot.fails++; return; }       // no way just now: someone may hold what is needed
     bot.job = { path: step.path, then: step.arrive ? { stand: step.stand, target: goal.target, expect: goal.expect, final: goal } : step };
