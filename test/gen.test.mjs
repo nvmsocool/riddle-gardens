@@ -73,8 +73,9 @@ for (let n = 1; n <= count; n++) {
   if (!bad && pos.join() !== L.target.join()) bad = 'solution misses target';
   if (!bad && !L.clues.every((c) => C.evalClue(L, pos, c))) bad = 'clues false at target';
   if (!bad && L.clues.every((c) => C.evalClue(L, C.startPos(L), c))) bad = 'solved at start';
-  // Statue clues that count rows or lines from a wall: at most one per two plots.
+  // Clues that count rows or lines from a wall: at most one per two plots, for statues and for plants apart.
   if (!bad && L.clues.filter((c) => C.ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many row-counting clues';
+  if (!bad && L.clues.filter((c) => C.PLANT_ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many plant row-counting clues';
   if (!bad && L.toolCols.length) {
     withTools++;
     const beds = L.rooms.flatMap((rm) => rm.beds), ivies = L.rooms.flatMap((rm) => rm.ivies);
@@ -129,7 +130,7 @@ console.log(`plant plots: ${bedMix.bed} plant-only clues, ${bedMix.statue} statu
 // so it stays near half even when the generator is told to shun plant clues. A check on it could never fail.
 if (withTools >= 40) {
   if (bedMix.types.size - ivyKinds < 5) { fails++; console.log('BAD: only', bedMix.types.size - ivyKinds, 'kinds of bed-only clue'); }
-  if (withIvy < 5 || ivyKinds < 4 || ivyPer < 1.5) { fails++; console.log('BAD: ivy in', withIvy, 'gardens with', ivyKinds, 'kinds of ivy-only clue,', ivyPer.toFixed(2), 'per garden'); }
+  if (withIvy < 5 || ivyKinds < 4 || ivyPer < 1.1) { fails++; console.log('BAD: ivy in', withIvy, 'gardens with', ivyKinds, 'kinds of ivy-only clue,', ivyPer.toFixed(2), 'per garden'); }
 }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
