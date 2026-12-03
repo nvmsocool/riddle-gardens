@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const C = require('../src/core.js');
 
 const count = Number(process.argv[2] || 40);
-let worst = 0, total = 0, fails = 0, withTools = 0;
+let worst = 0, total = 0, fails = 0, withTools = 0, withIvy = 0, ivyKindSum = 0;
 const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
 // Clues in plots with flowerbeds: about the beds alone, or about statues (clues about both are left out).
 const bedMix = { bed: 0, statue: 0, types: new Set() };
@@ -28,6 +28,7 @@ function ascii(L) {
       else if (L.pillarAt[c]) s += 'o';
       else if (t === C.T.ROCK) s += '@';
       else if (L.bedAt[c] >= 0) s += 'B';
+      else if (L.rooms.some((rm) => rm.ivies.some((iv) => iv.root === c))) s += 'I';
       else if (L.pond[c]) s += '~';
       else if (L.moss[c]) s += 'm';
       else if (L.arrow[c] >= 0) s += '^>v<'[L.arrow[c]];
@@ -74,12 +75,16 @@ for (let n = 1; n <= count; n++) {
   if (!bad && L.clues.every((c) => C.evalClue(L, C.startPos(L), c))) bad = 'solved at start';
   if (!bad && L.toolCols.length) {
     withTools++;
-    const beds = L.rooms.flatMap((rm) => rm.beds);
-    if (!beds.length) bad = 'tools but no flowerbed';
-    else if (L.rooms.some((rm) => rm.beds.length && rm.beds.every((b) => L.target[b.slot] === b.start))) bad = 'flowerbeds never tended';
+    const beds = L.rooms.flatMap((rm) => rm.beds), ivies = L.rooms.flatMap((rm) => rm.ivies);
+    if (!beds.length && !ivies.length) bad = 'tools but no flowerbed or ivy';
+    else if (L.rooms.some((rm) => rm.beds.length && !rm.ivies.length && rm.beds.every((b) => L.target[b.slot] === b.start))) bad = 'flowerbeds never tended';
+    // Ivy may end cut back to nothing (grown for a while as a wall a statue stops against), but must be used.
+    else if (L.rooms.some((rm, r) => rm.ivies.length && !L.solution[r].some((m) => m.t === 'tool'))) bad = 'ivy never used';
+    else if (ivies.length && !L.toolCols.some((c) => c > 0)) bad = 'ivy but no watering can';
     else if (L.tools.length !== L.toolCols.length) bad = 'tool not placed';
+    if (ivies.length) { withIvy++; ivyKindSum += new Set(L.clues.filter((c) => C.CLUE_TYPES[c.t].ivy && C.CLUE_TYPES[c.t].pure).map((c) => c.t)).size; }
     for (const c of L.clues) {
-      if (!c.rooms.some((r) => L.rooms[r].beds.length)) continue;
+      if (!c.rooms.some((r) => L.rooms[r].beds.length || L.rooms[r].ivies.length)) continue;
       const d = C.CLUE_TYPES[c.t];
       if (d.pure) { bedMix.bed++; bedMix.types.add(c.t); } else if (!d.bed) bedMix.statue++;
     }
@@ -113,13 +118,16 @@ for (let n = 1; n <= count; n++) {
     for (const c of L.clues) console.log(c.cross ? ' X' : ' s', c.text);
   }
 }
-// Plots with flowerbeds should hold about as many bed-only clues as statue clues, of several kinds.
-// Checked only on a sample big enough to say so (about 60 gardens with beds: run with 120 or more).
+// Plots with flowerbeds or ivy should hold plant-only clues of several kinds.
+// Checked only on a sample big enough to say so (about 50 gardens with plants: run with 120 or more).
 const share = bedMix.bed / Math.max(1, bedMix.bed + bedMix.statue);
-console.log(`bed plots: ${bedMix.bed} bed-only clues, ${bedMix.statue} statue clues (bed share ${share.toFixed(2)}), bed-only kinds ${[...bedMix.types].sort().join(',')}`);
-if (withTools >= 50) {
-  if (share < 0.42 || share > 0.6) { fails++; console.log('BAD: bed share', share.toFixed(2), 'is not near half'); }
-  if (bedMix.types.size < 5) { fails++; console.log('BAD: only', bedMix.types.size, 'kinds of bed-only clue'); }
+const ivyKinds = [...bedMix.types].filter((t) => C.CLUE_TYPES[t].ivy).length, ivyPer = ivyKindSum / Math.max(1, withIvy);
+console.log(`plant plots: ${bedMix.bed} plant-only clues, ${bedMix.statue} statue clues (plant share ${share.toFixed(2)}), kinds ${[...bedMix.types].sort().join(',')}; gardens with ivy ${withIvy}, ivy-only kinds per ivy garden ${ivyPer.toFixed(2)}`);
+// The plant share is only reported: plant plots hold two statues, and only plant clues can settle the plants,
+// so it stays near half even when the generator is told to shun plant clues. A check on it could never fail.
+if (withTools >= 40) {
+  if (bedMix.types.size - ivyKinds < 5) { fails++; console.log('BAD: only', bedMix.types.size - ivyKinds, 'kinds of bed-only clue'); }
+  if (withIvy < 5 || ivyKinds < 4 || ivyPer < 1.5) { fails++; console.log('BAD: ivy in', withIvy, 'gardens with', ivyKinds, 'kinds of ivy-only clue,', ivyPer.toFixed(2), 'per garden'); }
 }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);

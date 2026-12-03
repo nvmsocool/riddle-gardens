@@ -17,10 +17,12 @@
     { e: '🐱', n: 'Cat' }, { e: '🦔', n: 'Hedgehog' }, { e: '🐿️', n: 'Squirrel' }, { e: '🐭', n: 'Mouse' },
     { e: '🦡', n: 'Badger' }, { e: '🐞', n: 'Ladybird' },
   ];
-  const PLOT_NAMES = ['Rose', 'Fern', 'Willow', 'Clover', 'Maple', 'Ivy', 'Thistle', 'Juniper'];
+  const PLOT_NAMES = ['Rose', 'Fern', 'Willow', 'Clover', 'Maple', 'Hazel', 'Thistle', 'Juniper'];
   const KEY_NAMES = ['red', 'blue', 'green'];
   const LEVER_NAMES = ['teal', 'pink'];
-  const FLOWERS = [null, 'red poppies', 'bluebells', 'yellow buttercups'];
+  // Flower colours 1-3 grow on tiles and from one can; 4-6 only bloom in a bed watered with two different cans.
+  const FLOWERS = [null, 'red poppies', 'bluebells', 'yellow buttercups', 'purple asters', 'orange marigolds', 'green zinnias'];
+  const COLOUR_NAMES = [null, 'red', 'blue', 'yellow', 'purple', 'orange', 'green'];
   const MECH = {
     slide: { material: 'Glass', verb: 'Nudge', rule: 'Glass statues glide. Nudge one and it slides until something stops it.' },
     push: { material: 'Stone', verb: 'Push', rule: 'Stone statues are heavy. A push moves one a single step.' },
@@ -36,10 +38,14 @@
     winch: { name: 'Winch', rule: 'The winch on the wall hauls every statue on its rope line one step towards itself.' },
     spin: { name: 'Turntable', rule: 'The crank on the wall turns the round stone table a quarter turn clockwise, statues and all.' },
     plate: { name: 'Plate', rule: 'While a statue rests on the purple plate, every purple pillar here is flipped: raised ones sink, sunk ones rise.' },
-    bed: { name: 'Flowerbeds', rule: 'Dark soil beds are yours to tend with tools found among the hedges. A watering can grows flowers of its own colour on a bare bed. A hoe clears a bed. You cannot tend a bed while a statue stands on it.' },
+    ivy: { name: 'Ivy', rule: 'Ivy grows from its root one tile each time you water the tile beside its tip, with any watering can, so you steer where it goes. It never branches, and never crosses another ivy, a rock, a pond, a pillar, a bed or the plate. No statue can be moved onto ivy. Water the tile of a statue beside the tip and the ivy wraps that statue: it is held fast, and that ivy grows no further. The hoe cuts an ivy back one tile from its tip, which frees a wrapped statue.' },
+    bed: { name: 'Flowerbeds', rule: 'Dark soil beds are yours to tend with tools found among the hedges. Water a bare bed and sprouts come up; water the sprouts and they bloom. Two waterings of one colour bloom in that colour; red and blue make purple, red and yellow orange, blue and yellow green. Blooms stand tall: no statue can enter a bed in bloom, and nothing sees past one. A hoe clears a bed. You cannot tend a bed while a statue stands on it.' },
   };
   const TOOL_NAMES = ['hoe', 'red watering can', 'blue watering can', 'yellow watering can'];
   const BED_SLOT = 16;       // flowerbed colours live in the same state array as statue tiles, from this index up
+  const IVY_SLOT = 32;       // then each ivy's growth, two slots per plot
+  const IVY_MAX = 3;         // tiles an ivy can grow from its root
+  const IVY_NAMES = ['red', 'blue', 'gold', 'white', 'copper', 'silver', 'violet', 'pale'];
   // Clue types. pair: two statues. single: one statue. room: one garden. rooms: two gardens.
   // cross: may link two gardens. xonly: only across gardens. num: needs numbered statues.
   const CLUE_TYPES = {
@@ -59,9 +65,18 @@
     bedcount: { room: true, bed: true, pure: true }, bedrow: { room: true, bed: true, pure: true },
     bloom: { room: true, bed: true, pure: true }, bedkinds: { room: true, bed: true, pure: true },
     bedmatch: { room: true, bed: true, pure: true }, bedmore: { rooms: true, cross: true, bed: true, pure: true },
-    onbed: { room: true, bed: true }, bednear: { single: true, bed: true },
+    blended: { room: true, bed: true, pure: true }, sprouts: { room: true, bed: true, pure: true },
+    bedhue: { room: true, bed: true, pure: true },
+    onbed: { room: true, bed: true }, bednear: { single: true, bed: true }, bloomsee: { single: true, bed: true },
+    // Ivy clues. They count with the bed clues as clues about plants.
+    ivylen: { ivy: true, bed: true, pure: true }, ivyturn: { ivy: true, bed: true, pure: true },
+    ivyrow: { ivy: true, bed: true, pure: true }, ivyrock: { ivy: true, bed: true, pure: true },
+    ivylonger: { ivy: true, bed: true, pure: true }, ivybloom: { ivy: true, bed: true, pure: true }, ivytip: { ivy: true, bed: true, pure: true },
+    ivystart: { ivy: true, bed: true, pure: true }, ivyflower: { ivy: true, bed: true, pure: true },
+    wrap: { ivy: true, bed: true }, wrapcount: { ivy: true, bed: true }, ivynear: { ivy: true, bed: true },
   };
-  const BED_PURE = ['bedcount', 'bedrow', 'bloom', 'bedkinds', 'bedmatch'];
+  const IVY_PURE = ['ivylen', 'ivyturn', 'ivyrow', 'ivyrock', 'ivylonger', 'ivybloom', 'ivytip', 'ivystart', 'ivyflower'];
+  const BED_PURE = ['bedcount', 'bedrow', 'bloom', 'bedkinds', 'bedmatch', 'blended', 'sprouts', 'bedhue'];
   const CROSS_TYPES = ['row', 'north', 'samecolor', 'morefl', 'colx', 'sumfl'];
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
 
@@ -107,16 +122,53 @@
     const p = L.pillarAt[c];
     return !!p && lever[p.room] === p.upWhen;
   }
-  // May a statue belonging to `room` rest on cell c?
-  function statueFree(L, pos, lever, c, room) {
-    return L.cells[c] === T.FLOOR && L.roomOf[c] === room && !L.pond[c] && !raised(L, lever, c) && occupant(pos, c) < 0;
+  // A flowerbed's state: 0 bare, 1-6 in bloom (a flower colour), SPROUT + 1-3 sprouts from one watering.
+  const SPROUT = 8;
+  const isBloom = (v) => v >= 1 && v <= 6;
+  function blend(a, b) { return a === b ? a : a + b === 3 ? 4 : a + b === 4 ? 5 : 6; }
+  // Does bloom colour v have colour col (1-3) in it? Purple holds red and blue, and so on.
+  function hasHue(v, col) { return v === col || (v === 4 && col !== 3) || (v === 5 && col !== 2) || (v === 6 && col !== 1); }
+  function bloomAt(L, pos, c) { const b = L.bedAt[c]; return b >= 0 && isBloom(pos[b]); }
+  // Ivy: pos[slot] = tiles grown * 256 + the direction of each step, 2 bits apiece, from the root out.
+  function ivyLen(v) { return v >> 8; }
+  function ivyPath(L, iv, v) {
+    const out = [];
+    let c = iv.root;
+    for (let i = 0, n = v >> 8; i < n; i++) { c += dirStep(L, (v >> (2 * i)) & 3); out.push(c); }
+    return out;
   }
-  // Flower colour on cell c: fixed for most tiles, part of the state for flowerbeds.
-  function flowerAt(L, pos, c) { const b = L.bedAt[c]; return b >= 0 ? pos[b] : L.flower[c]; }
+  function ivyTip(L, iv, v) { const p = ivyPath(L, iv, v); return p.length ? p[p.length - 1] : iv.root; }
+  // Is cell c covered by ivy (a root or a grown tile)?
+  function ivyOn(L, pos, c) {
+    const r = L.roomOf[c];
+    if (r < 0) return false;
+    for (const iv of L.rooms[r].ivies) if (iv.root === c || ivyPath(L, iv, pos[iv.slot]).includes(c)) return true;
+    return false;
+  }
+  // The ivy wrapping statue s, or null. A wrapped statue sits on the tip of a grown ivy.
+  function wrapper(L, pos, s) {
+    const p = pos[s];
+    if (p < 0) return null;
+    for (const iv of L.rooms[L.statues[s].room].ivies) if (ivyLen(pos[iv.slot]) && ivyTip(L, iv, pos[iv.slot]) === p) return iv;
+    return null;
+  }
+  // May ivy grow onto cell c? Plain floor only; a statue there gets wrapped.
+  function ivySoil(L, pos, lever, c, room) {
+    const rm = L.rooms[room];
+    return L.cells[c] === T.FLOOR && L.roomOf[c] === room && !L.pond[c] && !L.pillarAt[c] && L.bedAt[c] < 0 &&
+      c !== rm.plate && !(rm.spin && rm.spin.cells.includes(c)) && !ivyOn(L, pos, c);
+  }
+  // May a statue belonging to `room` rest on cell c? A bed in bloom is too tall to enter, and ivy holds the ground.
+  function statueFree(L, pos, lever, c, room) {
+    return L.cells[c] === T.FLOOR && L.roomOf[c] === room && !L.pond[c] && !raised(L, lever, c) && occupant(pos, c) < 0 && !bloomAt(L, pos, c) &&
+      !(L.rooms[room].ivies.length && ivyOn(L, pos, c));
+  }
+  // Flower colour on cell c: fixed for most tiles, part of the state for flowerbeds (sprouts are no flower yet).
+  function flowerAt(L, pos, c) { const b = L.bedAt[c]; return b >= 0 ? (isBloom(pos[b]) ? pos[b] : 0) : L.flower[c]; }
   // The state a garden starts in: statue tiles, then flowerbed colours.
   function startPos(L) {
     const pos = L.statues.map((st) => st.start);
-    for (const room of L.rooms) for (const b of room.beds) pos[b.slot] = b.start;
+    for (const room of L.rooms) { for (const b of room.beds) pos[b.slot] = b.start; for (const iv of room.ivies) pos[iv.slot] = 0; }
     return pos;
   }
   function dirStep(L, d) { return d === 0 ? -L.W : d === 1 ? 1 : d === 2 ? L.W : -1; }
@@ -154,6 +206,8 @@
       const st = L.statues[a.s], p = pos[a.s], dc = dirStep(L, a.d);
       if (p < 0) return null;
       room = st.room;
+      const ivied = L.rooms[room].ivies.length > 0;
+      if (ivied && wrapper(L, pos, a.s)) return null;
       np[a.s] = -1;
       let dest = -1;
       if (st.mech === 'slide') { trail = [p]; dest = glide(L, np, lever, room, p, a.d, stand, trail); }
@@ -168,7 +222,7 @@
       if (trail) trail.push(dest);
       if (st.mech === 'twin') {
         const m = st.twin, q = np[m];
-        if (q >= 0) {
+        if (q >= 0 && !(ivied && wrapper(L, pos, m))) {
           np[m] = -1;
           const t = q - dc;
           np[m] = t !== stand && statueFree(L, np, lever, t, room) ? land(L, np, lever, room, t, stand) : q;
@@ -185,7 +239,7 @@
       let moved = false;
       for (const c of w.line) {
         const s = occupant(np, c), t = c + w.step;
-        if (s < 0 || t === w.stand || t === stand) continue;
+        if (s < 0 || t === w.stand || t === stand || wrapper(L, pos, s)) continue;
         np[s] = -1;
         np[s] = statueFree(L, np, lever, t, room) ? land(L, np, lever, room, t, stand) : c;
         if (np[s] !== c) moved = true;
@@ -196,11 +250,35 @@
       const cells = L.rooms[room].spin.cells, who = cells.map((c) => occupant(pos, c));
       if (who.every((s) => s < 0)) return null;
       who.forEach((s, i) => { if (s >= 0) np[s] = cells[(i + 1) % 4]; });
+    } else if (a.t === 'tool' && L.bedAt[a.c] < 0) {
+      // Ivy: a can grows the ivy whose tip is beside this tile onto it; the hoe cuts back the ivy ending here.
+      const r = L.roomOf[a.c];
+      if (r < 0 || stand === a.c) return null;
+      if (a.col === 0) {
+        const iv = L.rooms[r].ivies.find((x) => ivyLen(pos[x.slot]) && ivyTip(L, x, pos[x.slot]) === a.c);
+        if (!iv) return null;
+        const n = ivyLen(pos[iv.slot]) - 1;
+        np[iv.slot] = (n << 8) | (pos[iv.slot] & ((1 << (2 * n)) - 1));
+        return { pos: np, lever, trail: null };
+      }
+      if (!ivySoil(L, pos, lever, a.c, r)) return null;
+      for (const iv of L.rooms[r].ivies) {
+        const v = pos[iv.slot], n = ivyLen(v), tip = ivyTip(L, iv, v);
+        if (n >= IVY_MAX || (n && occupant(pos, tip) >= 0)) continue;
+        const d = [-L.W, 1, L.W, -1].indexOf(a.c - tip);
+        if (d < 0) continue;
+        np[iv.slot] = ((n + 1) << 8) | (v & 255) | (d << (2 * n));
+        return { pos: np, lever, trail: null };
+      }
+      return null;
     } else if (a.t === 'tool') {
       const b = L.bedAt[a.c];
-      if (b < 0 || stand === a.c || occupant(pos, a.c) >= 0) return null;
-      if (a.col === 0 ? pos[b] === 0 : pos[b] !== 0) return null;
-      np[b] = a.col;
+      if (stand === a.c || occupant(pos, a.c) >= 0) return null;
+      const v = pos[b];
+      if (a.col === 0) { if (v === 0) return null; np[b] = 0; }
+      else if (v === 0) np[b] = SPROUT + a.col;
+      else if (v > SPROUT) np[b] = blend(v - SPROUT, a.col);
+      else return null;
       return { pos: np, lever, trail: null };
     } else if (a.t === 'lever') {
       if (!L.rooms[a.room].lever || leverJammed(L, pos, lever, a.room)) return null;
@@ -245,36 +323,69 @@
     return k;
   }
   function byWall(L, p) { return [p - L.W, p + 1, p + L.W, p - 1].some((q) => L.cells[q] === T.WALL || L.cells[q] === T.DOOR); }
-  // What statue a has in view along its row and line: other statues, and empty tiles before a blocker.
+  // What statue a has in view along its row and line: other statues, blooms (tall, so the view ends
+  // there too), and empty tiles before a blocker.
   function look(L, pos, a) {
     const p = pos[a], room = L.statues[a].room;
-    let seen = 0, open = 0;
+    let seen = 0, open = 0, blooms = 0;
     for (let d = 0; d < 4; d++) {
       const dc = dirStep(L, d);
       for (let q = p + dc; L.cells[q] === T.FLOOR && L.roomOf[q] === room; q += dc) {
         if (occupant(pos, q) >= 0) { seen++; break; }
+        if (bloomAt(L, pos, q)) { blooms++; break; }
         open++;
       }
     }
-    return { seen, open };
+    return { seen, open, blooms };
   }
   // Clues about the flowerbeds alone. A statue in hand does not change them.
-  function bloomCount(L, pos, r) { return L.rooms[r].beds.filter((b) => pos[b.slot] > 0).length; }
+  // Every state a bed can be in, for clues that name one.
+  const BED_STATES = [0, 1, 2, 3, 4, 5, 6, SPROUT + 1, SPROUT + 2, SPROUT + 3];
+  function bloomCount(L, pos, r) { return L.rooms[r].beds.filter((b) => isBloom(pos[b.slot])).length; }
   function bedMatches(L, pos, r, b) {
     const W = L.W, col = pos[b.slot];
-    return col > 0 && [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && flowerAt(L, pos, q) === col);
+    return isBloom(col) && [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && flowerAt(L, pos, q) === col);
   }
-  function evalBedClue(L, pos, c) {
-    if (c.t === 'bedmore') return bloomCount(L, pos, c.r1) > bloomCount(L, pos, c.r2);
-    const W = L.W, room = L.rooms[c.room];
+  function bedKinds(L, pos, r) { return new Set(L.rooms[r].beds.map((b) => pos[b.slot]).filter(isBloom)).size; }
+  function ivyOf(L, slot) { return L.rooms[(slot - IVY_SLOT) >> 1].ivies[(slot - IVY_SLOT) & 1]; }
+  function ivyTurns(v) { let k = 0; for (let i = 1; i < ivyLen(v); i++) if (((v >> (2 * i)) & 3) !== ((v >> (2 * i - 2)) & 3)) k++; return k; }
+  const beside = (L, c, fn) => [c - L.W, c + 1, c + L.W, c - 1].some(fn);
+  function evalIvyClue(L, pos, c) {
+    const iv = ivyOf(L, c.iv), v = pos[c.iv], path = ivyPath(L, iv, v), rm = L.rooms[iv.room];
     switch (c.t) {
-      case 'bedcount': return room.beds.filter((b) => pos[b.slot] === c.col).length === c.k;
-      case 'bedrow': return room.beds.some((b) => (c.axis ? b.c % W - room.x0 : ((b.c / W) | 0) - room.y0) === c.row && pos[b.slot] === c.col);
-      case 'bloom': return bloomCount(L, pos, c.room) === c.k;
-      case 'bedkinds': return new Set(room.beds.map((b) => pos[b.slot]).filter((v) => v > 0)).size === c.k;
-      case 'bedmatch': return room.beds.filter((b) => bedMatches(L, pos, c.room, b)).length === c.k;
+      case 'ivylen': return ivyLen(v) === c.k;
+      case 'ivyturn': return ivyLen(v) >= 2 && ivyTurns(v) === c.k;
+      case 'ivyrow': return path.some((q) => (c.axis ? q % L.W - rm.x0 : ((q / L.W) | 0) - rm.y0) === c.row);
+      case 'ivytip': { const q = ivyTip(L, iv, v); return ivyLen(v) > 0 && (c.axis ? q % L.W - rm.x0 : ((q / L.W) | 0) - rm.y0) === c.row; }
+      case 'ivystart': return ivyLen(v) > 0 && (v & 3) === c.d;
+      case 'ivyflower': return path.filter((q) => L.flower[q]).length === c.k;
+      case 'ivyrock': return path.some((q) => beside(L, q, (n) => L.cells[n] === T.ROCK));
+      case 'ivylonger': return ivyLen(v) > ivyLen(pos[c.iv2]);
+      case 'ivybloom': return path.some((q) => beside(L, q, (n) => bloomAt(L, pos, n)));
     }
     return false;
+  }
+  function evalBedClue(L, pos, c) {
+    if (c.iv !== undefined) return evalIvyClue(L, pos, c);
+    if (c.t === 'bedmore') return bloomCount(L, pos, c.r1) > bloomCount(L, pos, c.r2);
+    const W = L.W, room = L.rooms[c.room], vals = room.beds.map((b) => pos[b.slot]);
+    switch (c.t) {
+      case 'bedcount': return vals.filter((v) => v === c.col).length === c.k;
+      case 'bedrow': return room.beds.some((b) => (c.axis ? b.c % W - room.x0 : ((b.c / W) | 0) - room.y0) === c.row && pos[b.slot] === c.col);
+      case 'bloom': return bloomCount(L, pos, c.room) === c.k;
+      case 'bedkinds': return bedKinds(L, pos, c.room) === c.k;
+      case 'bedmatch': return room.beds.filter((b) => bedMatches(L, pos, c.room, b)).length === c.k;
+      case 'blended': return vals.filter((v) => v >= 4 && v <= 6).length === c.k;
+      case 'sprouts': return vals.filter((v) => v > SPROUT).length === c.k;
+      case 'bedhue': return vals.some(isBloom) && vals.every((v) => !isBloom(v) || hasHue(v, c.col));
+    }
+    return false;
+  }
+  // How a clue names a bed state: "lies bare", "grows purple asters", "holds red sprouts".
+  function bedPhrase(v, many) {
+    if (v === 0) return many ? 'lie bare' : 'lies bare';
+    if (v > SPROUT) return (many ? 'hold ' : 'holds ') + COLOUR_NAMES[v - SPROUT] + ' sprouts';
+    return (many ? 'grow ' : 'grows ') + FLOWERS[v];
   }
   // Clues about a whole garden.
   function evalRoomClue(L, pos, c) {
@@ -293,6 +404,7 @@
         return S.filter((s) => Math.abs(X(s) - cx) <= 1 && Math.abs(Y(s) - cy) <= 1).length === c.k;
       }
       case 'onbed': return S.filter((s) => L.bedAt[pos[s]] >= 0).length === c.k;
+      case 'wrapcount': return S.filter((s) => wrapper(L, pos, s)).length === c.k;
       case 'spread': return pairs((a, b) => X(a) !== X(b) && Y(a) !== Y(b));
       case 'apart': return pairs((a, b) => Math.abs(X(a) - X(b)) > 1 || Math.abs(Y(a) - Y(b)) > 1);
       case 'tallnorth': return pairs((a, b) => (L.statues[a].num > L.statues[b].num ? Y(a) < Y(b) : Y(b) < Y(a)));
@@ -336,13 +448,18 @@
         if (ax !== bx && ay !== by) return false;
         const step = ax === bx ? (by > ay ? W : -W) : (bx > ax ? 1 : -1);
         let q = pa + step, n = 0;
-        while (q !== pb) { if (L.cells[q] !== T.FLOOR || occupant(pos, q) >= 0) return false; q += step; n++; }
+        while (q !== pb) { if (L.cells[q] !== T.FLOOR || occupant(pos, q) >= 0 || bloomAt(L, pos, q)) return false; q += step; n++; }
         return n >= 1;
       }
       case 'on': return flowerAt(L, pos, pa) === c.col;
       case 'bare': return flowerAt(L, pos, pa) === 0;
       case 'samecolor': return flowerAt(L, pos, pa) !== 0 && flowerAt(L, pos, pa) === flowerAt(L, pos, pb);
       case 'bednear': return [pa - W, pa + 1, pa + W, pa - 1].some((q) => L.bedAt[q] >= 0 && pos[L.bedAt[q]] === c.col);
+      case 'wrap': return wrapper(L, pos, c.a) === ivyOf(L, c.iv);
+      case 'ivynear': {
+        const iv = ivyOf(L, c.iv), cells = [iv.root].concat(ivyPath(L, iv, pos[c.iv]));
+        return wrapper(L, pos, c.a) !== iv && beside(L, pa, (n) => cells.includes(n));
+      }
       case 'wall': return byWall(L, pa);
       case 'rock': return [pa - W, pa + 1, pa + W, pa - 1].some((q) => L.cells[q] === T.ROCK);
       case 'morefl': return flowerCount(L, pos, c.r1) > flowerCount(L, pos, c.r2);
@@ -357,28 +474,43 @@
     const A = c.a !== undefined ? statueLabel(L, c.a, c.cross) : '';
     const B = c.b !== undefined ? statueLabel(L, c.b, c.cross) : '';
     const G = c.room !== undefined && c.a === undefined ? 'the ' + L.rooms[c.room].name + ' Garden' : '';
+    const IV = c.iv !== undefined ? ivyOf(L, c.iv).name + ' ivy' : '';
     const many = (k, one, more) => (k === 0 ? 'No statue ' + one : 'Exactly ' + k + (k === 1 ? ' statue ' + one : ' statues ' + more));
     switch (c.t) {
       case 'colx': return A + ' and ' + B + ' stand equally far from the west wall of their own gardens.';
       case 'mirror': return A + ' and ' + B + ' stand exactly opposite each other across the middle of their garden.';
       case 'sight': return A + (c.k === 0 ? ' has no other statue in view' : ' has exactly ' + c.k + (c.k === 1 ? ' other statue' : ' other statues') + ' in view') + ' along its row and its line, before anything blocks the way.';
-      case 'range': return 'Looking north, east, south and west, ' + A + ' has exactly ' + c.k + (c.k === 1 ? ' empty tile' : ' empty tiles') + ' in view before a wall, rock or statue blocks the way.';
+      case 'range': return 'Looking north, east, south and west, ' + A + ' has exactly ' + c.k + (c.k === 1 ? ' empty tile' : ' empty tiles') + ' in view before a wall, rock' + (L.rooms[c.room].beds.length ? ', bloom' : '') + ' or statue blocks the way.';
       case 'ownrow': return A + ' stands in the row that matches its number, counting from the north wall.';
       case 'owncol': return A + ' stands in the line that matches its number, counting from the west wall.';
       case 'rowcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' row from the north wall of ' + G + '.';
       case 'colcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' line from the west wall of ' + G + '.';
       case 'near8': return many(c.k, 'stands', 'stand') + ' on the 8 tiles around this rock.';
-      case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + ' in ' + G +
-        (c.col ? (c.k <= 1 ? ' grows ' : ' grow ') + FLOWERS[c.col] : (c.k <= 1 ? ' lies bare' : ' lie bare')) + '.';
-      case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of ' + G +
-        (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
+      case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + ' in ' + G + ' ' + bedPhrase(c.col, c.k > 1) + '.';
+      case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of ' + G + ' ' + bedPhrase(c.col) + '.';
       case 'bloom': return (c.k === 0 ? 'No flowerbed in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' is' : ' flowerbeds in ' + G + ' are')) + ' in bloom.';
-      case 'bedkinds': return 'The flowerbeds of ' + G + ' grow exactly ' + ['no', 'one kind', 'two kinds', 'three kinds'][c.k] + ' of flower.';
+      case 'bedkinds': return 'The flowerbeds of ' + G + ' bloom in exactly ' + ['no', 'one colour', 'two colours', 'three colours', 'four colours'][c.k] + '.';
+      case 'blended': return (c.k === 0 ? 'No bloom in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' bloom in ' + G + ' is' : ' blooms in ' + G + ' are')) + ' a blend of two colours.';
+      case 'sprouts': return (c.k === 0 ? 'No flowerbed in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' is' : ' flowerbeds in ' + G + ' are')) + ' left in sprouts.';
+      case 'bedhue': return 'Every bloom in ' + G + ' has ' + COLOUR_NAMES[c.col] + ' in it, and there is at least one.';
+      case 'bloomsee': return 'Looking north, east, south and west, ' + A + (c.k === 0 ? ' sees no bloom.' : ' sees exactly ' + c.k + (c.k === 1 ? ' bloom.' : ' blooms.'));
       case 'bedmatch': return (c.k === 0 ? 'No flowerbed in ' + G + ' grows' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' grows' : ' flowerbeds in ' + G + ' each grow')) +
         ' the same flower as a tile right beside it.';
       case 'bedmore': return 'More flowerbeds are in bloom in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
       case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed in ' + G + '.';
-      case 'bednear': return 'A flowerbed right beside ' + A + (c.col ? ' grows ' + FLOWERS[c.col] : ' lies bare') + '.';
+      case 'bednear': return 'A flowerbed right beside ' + A + ' ' + bedPhrase(c.col) + '.';
+      case 'ivylen': return c.k === 0 ? 'The ' + IV + ' has not grown at all.' : 'The ' + IV + ' has grown exactly ' + c.k + (c.k === 1 ? ' tile' : ' tiles') + ' from its root.';
+      case 'ivyturn': return c.k === 0 ? 'The ' + IV + ' grows in a straight line, at least two tiles long.' : 'The ' + IV + ' turns exactly ' + (c.k === 1 ? 'once.' : c.k === 2 ? 'twice.' : c.k + ' times.');
+      case 'ivyrow': return 'The ' + IV + ' reaches into the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of its garden.';
+      case 'ivytip': return 'The tip of the ' + IV + ' lies in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of its garden.';
+      case 'ivystart': return 'From its root, the ' + IV + ' first grows ' + ['north', 'east', 'south', 'west'][c.d] + '.';
+      case 'ivyflower': return c.k === 0 ? 'The ' + IV + ' covers no flowers.' : 'The ' + IV + ' covers exactly ' + c.k + (c.k === 1 ? ' tile' : ' tiles') + ' of flowers.';
+      case 'ivyrock': return 'The ' + IV + ' grows right beside a rock.';
+      case 'ivylonger': return 'The ' + IV + ' has grown longer than the ' + ivyOf(L, c.iv2).name + ' ivy.';
+      case 'ivybloom': return 'The ' + IV + ' grows right beside a flowerbed in bloom.';
+      case 'wrap': return 'The ' + IV + ' wraps ' + A + '.';
+      case 'wrapcount': return c.k === 0 ? 'No statue in ' + G + ' is wrapped in ivy.' : 'Exactly ' + c.k + (c.k === 1 ? ' statue in ' + G + ' is' : ' statues in ' + G + ' are') + ' wrapped in ivy.';
+      case 'ivynear': return A + ' stands right beside the ' + IV + ', but is not wrapped by it.';
       case 'spread': return 'In ' + G + ', no two statues share a row or a north-to-south line.';
       case 'apart': return 'In ' + G + ', no two statues touch, not even corner to corner.';
       case 'group': return 'In ' + G + ', the statues all stand together, each side by side with another, in one group.';
@@ -413,6 +545,8 @@
   // ---------- plot solver ----------
   function flood(L, pos, lever, room, seed, stamp, gen) {
     const W = L.W, door = L.rooms[room].doorCell, stack = [seed];
+    // Statue tiles are marked -gen first, so the walk below needs no search for who stands where.
+    for (const s of L.rooms[room].statues) if (pos[s] >= 0) stamp[pos[s]] = -gen;
     stamp[seed] = gen;
     let hasDoor = false, min = seed;
     while (stack.length) {
@@ -421,8 +555,8 @@
       if (c < min) min = c;
       for (let d = 0; d < 4; d++) {
         const n = c + (d === 0 ? -W : d === 1 ? 1 : d === 2 ? W : -1);
-        if (stamp[n] === gen) continue;
-        if (n === door || (L.cells[n] === T.FLOOR && L.roomOf[n] === room && !raised(L, lever, n) && occupant(pos, n) < 0)) {
+        if (stamp[n] === gen || stamp[n] === -gen) continue;
+        if (n === door || (L.cells[n] === T.FLOOR && L.roomOf[n] === room && !raised(L, lever, n))) {
           stamp[n] = gen; stack.push(n);
         }
       }
@@ -463,6 +597,7 @@
       for (const si of S) {
         const p = pos[si];
         if (L.statues[si].mech === 'carry') {
+          if (room.ivies.length && wrapper(L, pos, si)) continue;
           if (stampA[p - W] !== g && stampA[p + 1] !== g && stampA[p + W] !== g && stampA[p - 1] !== g) continue;
           const np = pos.slice(); np[si] = -1;
           const g2 = ++gen;
@@ -506,6 +641,20 @@
           for (const col of L.toolCols) {
             const res = act(L, pos, lever, { t: 'tool', c: b.c, col }, q);
             if (res) add(res.pos, s.bit, q, s.depth + 1, i, { t: 'tool', c: b.c, col, n: q });
+          }
+        }
+        // Ivy: water a tile beside a tip (any can does the same), or cut a tip back with the hoe.
+        const can = L.toolCols.find((c) => c > 0), hoe = L.toolCols.includes(0);
+        for (const iv of room.ivies) {
+          const v = pos[iv.slot], tip = ivyTip(L, iv, v), targets = [];
+          if (can !== undefined) for (let d = 0; d < 4; d++) targets.push([tip + DC[d], can]);
+          if (hoe && ivyLen(v)) targets.push([tip, 0]);
+          for (const [c, col] of targets) {
+            let q = -1;
+            for (let d = 0; d < 4 && q < 0; d++) if (stampA[c + DC[d]] === g) q = c + DC[d];
+            if (q < 0) continue;
+            const res = act(L, pos, lever, { t: 'tool', c, col }, q);
+            if (res) add(res.pos, s.bit, q, s.depth + 1, i, { t: 'tool', c, col, n: q });
           }
         }
       }
@@ -564,7 +713,7 @@
       }
       L.rooms.push({
         x0: placed.ox + 1, y0: placed.oy + 1, w, h, name: names[r], cellList, statues: [], pillars: [], lever: false,
-        winches: [], spin: null, plate: -1, gadgets: [], beds: [], slots: [],
+        winches: [], spin: null, plate: -1, gadgets: [], beds: [], ivies: [], slots: [],
         doorCell: 0, frontCell: 0, outCell: 0,
       });
       L.lever0.push(0);
@@ -641,7 +790,7 @@
     const room = L.rooms[r];
     for (const c of room.cellList) { L.cells[c] = T.FLOOR; L.flower[c] = 0; L.pillarAt[c] = null; L.pond[c] = 0; L.moss[c] = 0; L.arrow[c] = -1; L.bedAt[c] = -1; }
     L.statues.length = room.statues.length ? room.statues[0] : L.statues.length;
-    room.statues = []; room.pillars = []; room.winches = []; room.spin = null; room.plate = -1; room.gadgets = []; room.beds = []; room.slots = [];
+    room.statues = []; room.pillars = []; room.winches = []; room.spin = null; room.plate = -1; room.gadgets = []; room.beds = []; room.ivies = []; room.slots = [];
   }
 
   function fillRoom(R, L, r, plan) {
@@ -665,10 +814,19 @@
       // With a hoe about, beds may start in flower; with cans alone they start bare.
       const hoe = plan.tools.includes(0), cans = plan.tools.some((t) => t > 0);
       take(G.bed).forEach((c, i) => {
-        const b = { c, slot: BED_SLOT + r * 4 + i, start: !hoe ? 0 : cans ? R.int(0, 3) : R.int(1, 3) };
+        const b = { c, slot: BED_SLOT + r * 4 + i, start: !hoe ? 0 : R.pick(BED_STATES.slice(cans ? 0 : 1)) };
         room.beds.push(b); L.bedAt[c] = b.slot; soft.push(c);
       });
       if (!room.beds.length) return false;
+    }
+    if (G.ivy) {
+      // Each root needs room to grow: two or more open tiles beside it.
+      for (let i = 0; i < G.ivy; i++) {
+        const c = free.find((x) => DC.filter((d) => free.includes(x + d)).length >= 2);
+        if (c === undefined) return false;
+        drop(c);
+        room.ivies.push({ root: c, slot: IVY_SLOT + r * 2 + i, room: r, name: IVY_NAMES[r * 2 + i] });
+      }
     }
     const colours = R.shuffle([1, 2, 3]).slice(0, R.int(2, 3));
     const flowerPool = R.shuffle(free.concat([front]));
@@ -724,7 +882,7 @@
     });
     const tw = room.statues.filter((s) => L.statues[s].mech === 'twin');
     if (tw.length === 2) { L.statues[tw[0]].twin = tw[1]; L.statues[tw[1]].twin = tw[0]; }
-    room.slots = room.statues.concat(room.beds.map((b) => b.slot));
+    room.slots = room.statues.concat(room.beds.map((b) => b.slot), room.ivies.map((iv) => iv.slot));
     return true;
   }
 
@@ -741,8 +899,44 @@
       if (evalClue(L, pos, c)) out.push(c);
     };
     const W = L.W;
+    // Bed states this garden's tools (or its beds' starting states) can show.
+    const cans = L.toolCols.filter((c) => c > 0), starts = L.rooms.flatMap((rm) => rm.beds.map((b) => b.start));
+    const bedStates = BED_STATES.filter((v) => v === 0 || starts.includes(v) ||
+      (v > SPROUT ? cans.includes(v - SPROUT) : v <= 3 ? cans.includes(v) : cans.some((a) => cans.some((b) => blend(a, b) === v))));
     for (const t of lang) {
       const def = CLUE_TYPES[t];
+      if (def.ivy) {
+        const all = L.rooms.flatMap((rm) => rm.ivies);
+        for (const iv of all) {
+          const v = pos[iv.slot], rm = L.rooms[iv.room], r = iv.room, iv0 = iv.slot;
+          if (t === 'ivylen') push({ t, room: r, iv: iv0, k: ivyLen(v) });
+          else if (t === 'ivyturn') { if (ivyLen(v) >= 2) push({ t, room: r, iv: iv0, k: ivyTurns(v) }); }
+          else if (t === 'ivyrow') {
+            const rx = iv.root % W - rm.x0, ry = ((iv.root / W) | 0) - rm.y0;
+            const rows = new Set(), lines = new Set();
+            for (const q of ivyPath(L, iv, v)) {
+              const x = q % W - rm.x0, y = ((q / W) | 0) - rm.y0;
+              if (y !== ry) rows.add(y);
+              if (x !== rx) lines.add(x);
+            }
+            for (const y of rows) push({ t, room: r, iv: iv0, axis: 0, row: y });
+            for (const x of lines) push({ t, room: r, iv: iv0, axis: 1, row: x });
+          } else if (t === 'ivytip') {
+            if (ivyLen(v)) { const q = ivyTip(L, iv, v); push({ t, room: r, iv: iv0, axis: 0, row: ((q / W) | 0) - rm.y0 }); push({ t, room: r, iv: iv0, axis: 1, row: q % W - rm.x0 }); }
+          } else if (t === 'ivystart') { if (ivyLen(v)) push({ t, room: r, iv: iv0, d: v & 3 }); }
+          else if (t === 'ivyflower') push({ t, room: r, iv: iv0, k: ivyPath(L, iv, v).filter((q) => L.flower[q]).length });
+          else if (t === 'ivyrock' || (t === 'ivybloom' && rm.beds.length)) push({ t, room: r, iv: iv0 });
+          else if (t === 'ivylonger') {
+            for (const o of all) {
+              if (o === iv) continue;
+              if (o.room === r) push({ t, room: r, iv: iv0, iv2: o.slot });
+              else push({ t, r1: r, r2: o.room, iv: iv0, iv2: o.slot });
+            }
+          } else if (t === 'wrap' || t === 'ivynear') { for (const a of rm.statues) push({ t, a, iv: iv0 }); }
+        }
+        if (t === 'wrapcount') L.rooms.forEach((rm, r) => { if (rm.ivies.length) push({ t, room: r, k: rm.statues.filter((s) => wrapper(L, pos, s)).length }); });
+        continue;
+      }
       if (def.pair) {
         for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) {
           if (a === b || (!def.ordered && a > b)) continue;
@@ -753,7 +947,11 @@
       } else if (def.single) {
         for (let a = 0; a < n; a++) {
           if (t === 'on') { for (let col = 1; col <= 3; col++) push({ t, a, col }); }
-          else if (t === 'bednear') { if (L.rooms[L.statues[a].room].beds.length) for (let col = 0; col <= 3; col++) push({ t, a, col }); }
+          else if (t === 'bednear') { if (L.rooms[L.statues[a].room].beds.length) for (const col of bedStates) push({ t, a, col }); }
+          else if (t === 'bloomsee') {
+            const rm = L.rooms[L.statues[a].room];
+            if (rm.beds.length && !rm.pillars.length) push({ t, a, k: look(L, pos, a).blooms });
+          }
           else if (t === 'sight' || t === 'range') {
             // Pillars rise and sink, so sight lines are only used in gardens without them.
             if (L.rooms[L.statues[a].room].pillars.length) continue;
@@ -767,9 +965,12 @@
           if (CLUE_TYPES[t].bed) {
             if (!room.beds.length) continue;
             if (t === 'onbed') push({ t, room: r, k: S.filter((s) => L.bedAt[pos[s]] >= 0).length });
-            else if (t === 'bedcount') { for (let col = 0; col <= 3; col++) push({ t, room: r, col, k: room.beds.filter((b) => pos[b.slot] === col).length }); }
+            else if (t === 'bedcount') { for (const col of bedStates) push({ t, room: r, col, k: room.beds.filter((b) => pos[b.slot] === col).length }); }
             else if (t === 'bloom') push({ t, room: r, k: bloomCount(L, pos, r) });
-            else if (t === 'bedkinds') { if (room.beds.length > 1) { const k = new Set(room.beds.map((b) => pos[b.slot]).filter((v) => v > 0)).size; if (k) push({ t, room: r, k }); } }
+            else if (t === 'bedkinds') { if (room.beds.length > 1) { const k = bedKinds(L, pos, r); if (k) push({ t, room: r, k }); } }
+            else if (t === 'blended') push({ t, room: r, k: room.beds.filter((b) => pos[b.slot] >= 4 && pos[b.slot] <= 6).length });
+            else if (t === 'sprouts') push({ t, room: r, k: room.beds.filter((b) => pos[b.slot] > SPROUT).length });
+            else if (t === 'bedhue') { for (let col = 1; col <= 3; col++) push({ t, room: r, col }); }
             else if (t === 'bedmatch') {
               // Only where some bed has a flower tile or another bed beside it, so the answer is not always none.
               const near = room.beds.some((b) => [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && (L.flower[q] || L.bedAt[q] >= 0)));
@@ -841,7 +1042,7 @@
     const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
     // In plots with flowerbeds, lean gently towards as many clues about the beds alone as about the statues.
     // kind: +1 about statues, -1 about beds alone, 0 about both. Gardens without beds are untouched.
-    const bedRoom = L.rooms.map((rm) => rm.beds.length > 0);
+    const bedRoom = L.rooms.map((rm) => rm.beds.length > 0 || rm.ivies.length > 0);
     const kindOf = (t) => (!CLUE_TYPES[t].bed ? 1 : CLUE_TYPES[t].pure ? -1 : 0);
     const lean = (c) => {
       const k = kindOf(c.t);
@@ -1317,12 +1518,18 @@
       if (kind !== 'cans') tools.push(0);
       // Beds go to the plots with the fewest other gadgets, to keep those plots solvable.
       const few = R2.shuffle(gadgets.map((_, r) => r)).sort((a, b) => Object.keys(gadgets[a]).length - Object.keys(gadgets[b]).length);
-      few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([2, 3, 4], [2, 5, 3]); });
+      // Plants: flowerbeds, ivy (which needs a can to grow), or both, in different plots where there are two.
+      const plant = kind === 'hoe' ? 'beds' : R2.weighted(['beds', 'ivy', 'both'], [2, 1.5, 1.5]);
+      if (plant !== 'ivy') few.slice(0, R2.r() < 0.4 ? 2 : 1).forEach((r) => { if (Object.keys(gadgets[r]).length < 2 || r === few[0]) gadgets[r].bed = R2.weighted([2, 3], [4, 1]); });
+      if (plant !== 'beds') {
+        const r = few.find((x) => !gadgets[x].bed);
+        gadgets[r === undefined ? few[0] : r].ivy = 1;
+      }
     }
     const marvels = R2.int(1, 2);
     const rooms = [];
     for (let r = 0; r < nRooms; r++) {
-      const cnt = R.int(2, 3);
+      const cnt = gadgets[r].ivy || gadgets[r].bed ? 2 : R.int(2, 3);   // plants multiply the ways a plot can be, so plant plots keep two statues
       const uniform = R.r() < 0.45 ? R.pick(mechs) : null;
       let ms = [];
       for (let k = 0; k < cnt; k++) ms.push(uniform || R.pick(mechs));
@@ -1344,19 +1551,19 @@
       rm.mechs[k] = m;
       if (!rm.mechs.some((x) => x !== 'carry')) rm.mechs[0] = R.pick(solid);
     });
-    // Brass statues only work as exactly one pair; a plate garden holds no wooden statue.
+    // Brass statues only work as exactly one pair; plate and plant gardens hold no wooden statue.
     for (const rm of rooms) {
       const fill = () => (plain.length ? R.pick(plain) : 'push');
       const tw = rm.mechs.filter((m) => m === 'twin').length;
       if (tw === 1 && rm.mechs.length === 2 && rm.mechs.includes('carry')) rm.mechs = ['twin', 'twin'];
       else if (tw === 1) rm.mechs[rm.mechs.findIndex((m) => m !== 'twin' && m !== 'carry')] = 'twin';
       else if (tw === 3) rm.mechs[2] = fill();
-      if (rm.gadgets.plate) rm.mechs = rm.mechs.map((m) => (m === 'carry' ? fill() : m));
+      if (rm.gadgets.plate || rm.gadgets.ivy || rm.gadgets.bed) rm.mechs = rm.mechs.map((m) => (m === 'carry' ? fill() : m));
     }
     // Plot sizes, once the statues are settled. A carried statue can be set down anywhere, and three
     // statues roam a big plot in too many ways to solve quickly, so those plots stay smaller.
     for (const rm of rooms) {
-      const most = rm.mechs.includes('carry') ? 25 : rm.mechs.length > 2 ? 35 : 81;
+      const most = rm.mechs.includes('carry') || rm.gadgets.ivy ? 25 : rm.mechs.length > 2 || rm.gadgets.bed ? 35 : 81;
       const fit = PLOT_SIZES.filter((p) => p[0] * p[1] <= most);
       const size = R.weighted(fit, fit.map((p) => p[2]));
       rm.w = size[0]; rm.h = size[1];
@@ -1365,9 +1572,14 @@
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
     const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
     if (tools.length) {
-      // Each garden with beds speaks 3 or 4 of the bed-only clue kinds, so bed puzzles differ too.
-      lang.push(...R.shuffle(BED_PURE).slice(0, R.int(3, 4)), 'bedmore', 'bednear', 'onbed');
-      for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
+      // Each garden with beds speaks 4 or 5 of the bed-only clue kinds, so bed puzzles differ too; ivy likewise.
+      if (gadgets.some((g) => g.bed)) {
+        // One kind that names exact bed states is always among them, or the beds could not be pinned down.
+        const exact = R.pick(['bedcount', 'bedrow']);
+        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bednear', 'onbed', 'bloomsee');
+        for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
+      }
+      if (gadgets.some((g) => g.ivy)) lang.push(...R.shuffle(IVY_PURE).slice(0, R.int(4, 5)), 'wrap', 'wrapcount', 'ivynear');
     }
     // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
     const base = BASE_SIZE[nRooms];
@@ -1377,7 +1589,7 @@
     const odd = (v) => v | 1;
     const minW = lo(base[0], Math.ceil(needW / Math.min(nRooms, 2)) + 4), minH = lo(base[1], needH + (nRooms > 2 ? needH - 4 : 0));
     const W = odd(R.int(minW, 2 * base[0] - 1)), H = odd(R.int(minH, 2 * base[1] - 1));
-    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: nRooms > 3 ? 12 : 9 };
+    return { nRooms, rooms, lang, numbers, oracle, tools, marvels, W, H, minDepth: R.int(5, 8), maxClues: (nRooms > 3 ? 12 : 9) + (tools.length ? 3 : 0) };
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
@@ -1408,7 +1620,7 @@
         const offs = [];
         if (room.lever) offs.push({ off: { lever: true }, hard: true });
         if (room.plate >= 0) offs.push({ off: { plate: true }, hard: true });
-        if (room.beds.length) offs.push({ off: { tools: true }, hard: true });
+        if (room.beds.length || room.ivies.length) offs.push({ off: { tools: true }, hard: true });
         if (room.winches.length) offs.push({ off: { winch: true } });
         if (room.spin) offs.push({ off: { spin: true } });
         for (const o of offs) {
@@ -1475,7 +1687,7 @@
   }
 
   const Core = {
-    T, MECH, GADGET, FLOWERS, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
+    T, MECH, GADGET, FLOWERS, COLOUR_NAMES, SPROUT, isBloom, bloomAt, wrapper, ivyPath, ivyLen, ANIMALS, CLUE_TYPES, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
     makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
     evalClue, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
   };

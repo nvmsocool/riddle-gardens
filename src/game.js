@@ -184,7 +184,7 @@
     return m;
   }
   const cellX = (c) => c % L.W, cellY = (c) => (c / L.W) | 0;
-  const FLOWER_HEX = [0, 0xe2574c, 0x4f7fd9, 0xf2c230];
+  const FLOWER_HEX = [0, 0xe2574c, 0x4f7fd9, 0xf2c230, 0x9a5fd0, 0xf08a32, 0xa6d94a];
 
   // Static scenery is drawn as instanced batches: one draw call per shape and colour.
   let batches = null;
@@ -382,23 +382,66 @@
     g.add(inner); g.userData.inner = inner;
     return g;
   }
-  // A flowerbed: dark soil, with one hidden flower patch per colour that refresh() shows or hides.
+  // A flowerbed: dark soil, with one hidden patch per state that refresh() shows or hides. Blooms
+  // stand tall (they block statues and sight); sprouts are low leaves tipped with the first can's colour.
   function buildBed(b) {
-    const x = cellX(b.c), y = cellY(b.c), R = C.makeRng(b.c * 31 + 5), patches = [null];
+    const x = cellX(b.c), y = cellY(b.c), R = C.makeRng(b.c * 31 + 5), patches = {};
     sbox(0.94, 0.05, 0.94, 0x5d4126, x, 0.0, y);
     for (let i = -1; i <= 1; i++) sbox(0.8, 0.03, 0.08, 0x4a3320, x, 0.025, y + i * 0.26);
+    const spots = [];
+    for (let i = 0; i < 9; i++) spots.push([(R.r() - 0.5) * 0.72, (R.r() - 0.5) * 0.72, 0.42 + R.r() * 0.2]);
+    const patch = (v, fill) => { const g = new THREE.Group(); fill(g); g.position.set(x, 0, y); g.visible = false; world.add(g); patches[v] = g; };
+    for (let col = 1; col <= 6; col++) {
+      patch(col, (g) => {
+        for (const [fx, fz, h] of spots) {
+          g.add(box(0.035, h, 0.035, 0x3f7d4a, fx, h / 2, fz, FLOWERY));
+          g.add(box(0.12, 0.03, 0.06, 0x4f9a57, fx + 0.04, h * 0.45, fz, FLOWERY));
+          const m = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), mat(FLOWER_HEX[col], FLOWERY));
+          m.position.set(fx, h + 0.04, fz); g.add(m);
+        }
+      });
+    }
     for (let col = 1; col <= 3; col++) {
-      const g = new THREE.Group(), hex = FLOWER_HEX[col];
-      for (let i = 0; i < 9; i++) {
-        const fx = (R.r() - 0.5) * 0.72, fz = (R.r() - 0.5) * 0.72;
-        g.add(box(0.03, 0.14, 0.03, 0x3f7d4a, fx, 0.1, fz, FLOWERY));
-        const m = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), mat(hex, FLOWERY));
-        m.position.set(fx, 0.2, fz); g.add(m);
-      }
-      g.position.set(x, 0, y); g.visible = false;
-      world.add(g); patches.push(g);
+      patch(C.SPROUT + col, (g) => {
+        for (const [fx, fz] of spots) {
+          g.add(box(0.1, 0.03, 0.04, 0x5aa864, fx, 0.07, fz, FLOWERY));
+          g.add(box(0.04, 0.03, 0.1, 0x5aa864, fx, 0.08, fz, FLOWERY));
+          g.add(box(0.04, 0.04, 0.04, FLOWER_HEX[col], fx, 0.11, fz, FLOWERY));
+        }
+      });
     }
     bedMesh.push({ b, patches });
+  }
+  // Ivy: a fixed root, and a vine that refresh() rebuilds whenever it grows, is cut, or wraps a statue.
+  const IVY_HEX = { red: 0xb8473c, blue: 0x4f7cc0, gold: 0xc9a23a, white: 0xe4e6da, copper: 0xb5703a, silver: 0x9fabb2, violet: 0x8a5fc9, pale: 0xb9d79e };
+  let ivyMesh = [];
+  function buildIvy(iv) {
+    const x = cellX(iv.root), y = cellY(iv.root), hex = IVY_HEX[iv.name];
+    sbox(0.5, 0.12, 0.5, 0x6b4a2b, x, 0.06, y);
+    const g = new THREE.Group();
+    world.add(g);
+    ivyMesh.push({ iv, g, v: -1, at: -2, hex });
+  }
+  function drawIvy(im) {
+    const v = st.pos[im.iv.slot], cells = [im.iv.root].concat(C.ivyPath(L, im.iv, v));
+    const tip = cells[cells.length - 1], at = cells.length > 1 ? C.occupant(st.pos, tip) : -1;
+    if (v === im.v && at === im.at) return;
+    im.v = v; im.at = at;
+    for (const ch of im.g.children.slice()) { im.g.remove(ch); ch.geometry.dispose(); }
+    const R = C.makeRng(im.iv.root * 7 + 3), leaf = (lx, ly, lz) => im.g.add(box(0.13, 0.04, 0.1, im.hex, lx, ly, lz, FLOWERY));
+    // Leaves on the root, then a stem and leaves along every grown step.
+    for (let k = 0; k < 5; k++) leaf(cellX(im.iv.root) + (R.r() - 0.5) * 0.5, 0.14 + R.r() * 0.08, cellY(im.iv.root) + (R.r() - 0.5) * 0.5);
+    for (let i = 1; i < cells.length; i++) {
+      const ax = cellX(cells[i - 1]), az = cellY(cells[i - 1]), bx = cellX(cells[i]), bz = cellY(cells[i]);
+      const along = ax !== bx;
+      im.g.add(box(along ? 1.0 : 0.07, 0.05, along ? 0.07 : 1.0, 0x3f6b37, (ax + bx) / 2, 0.04, (az + bz) / 2, FLOWERY));
+      for (let k = 0; k < 4; k++) leaf((ax + bx) / 2 + (along ? (R.r() - 0.5) : (R.r() - 0.5) * 0.3), 0.07, (az + bz) / 2 + (along ? (R.r() - 0.5) * 0.3 : (R.r() - 0.5)));
+    }
+    // A wrapped statue: leaves climb around it.
+    if (at >= 0) for (let k = 0; k < 14; k++) {
+      const a = R.r() * Math.PI * 2;
+      leaf(cellX(tip) + Math.cos(a) * 0.3, 0.12 + R.r() * 0.75, cellY(tip) + Math.sin(a) * 0.3);
+    }
   }
   // ---------- gardeners ----------
   const PLAYER_HEX = [0xd9694a, 0x4f7fd9, 0x8a5fc9, 0x2bb3a3, 0xd15fa8, 0xe2a04a, 0x5a8f3c, 0x59607a];
@@ -1330,7 +1373,7 @@
     world = new THREE.Group();
     scene.add(world);
     batches = new Map();
-    statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; itemMesh = []; bedMesh = []; anims.length = 0;
+    statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; itemMesh = []; bedMesh = []; ivyMesh = []; anims.length = 0;
     tickers = []; lowCell = new Set(); spinMesh = new Map();
     const R = C.makeRng(L.seed ^ 0x51ed), f = (a, b) => a + R.r() * (b - a);
     const plan = planMarvels(C.makeRng(C.mix(L.seed, 0x3a7e1, 2)));
@@ -1417,7 +1460,7 @@
         const ns = Math.abs(w.step) !== 1;
         for (const c of [w.stand].concat(w.line)) sbox(ns ? 0.08 : 1, 0.03, ns ? 1 : 0.08, 0x9a7446, cellX(c), 0.005, cellY(c));
       }
-      room.beds.forEach(buildBed);
+      room.beds.forEach(buildBed); room.ivies.forEach(buildIvy);
       if (room.spin) {
         const q = room.spin.cells, table = new THREE.Group();
         table.position.set(cellX(q[0]) + 0.5, 0, cellY(q[0]) + 0.5);
@@ -1525,7 +1568,8 @@
       m.visible = cell >= 0;
       if (cell >= 0) m.position.set(cellX(cell), 0, cellY(cell));
     });
-    for (const bm of bedMesh) for (let col = 1; col <= 3; col++) bm.patches[col].visible = st.pos[bm.b.slot] === col;
+    for (const bm of bedMesh) for (const v in bm.patches) bm.patches[v].visible = st.pos[bm.b.slot] === +v;
+    for (const im of ivyMesh) drawIvy(im);
     holdTool();
     const mi = myItem();
     let bh = '<button type="button" class="empty" disabled aria-label="Empty hand"></button>';
@@ -1581,8 +1625,18 @@
       const res = C.act(L, st.pos, st.lever, { t: 'put', s: ctx.held, c: fc }, pc);
       return res ? { t: 'put', c: fc, res, label: 'Set down' } : null;
     }
+    // A tool on anything but a bed works the ivy: a can grows a tip onto this tile, the hoe cuts a tip back.
+    const toolCol = it && it.kind === 'tool' ? L.tools[it.ref].col : -1;
+    const ivyWork = () => {
+      if (toolCol < 0 || L.bedAt[fc] >= 0 || L.roomOf[fc] < 0) return null;
+      const res = C.act(L, st.pos, st.lever, { t: 'tool', c: fc, col: toolCol }, pc);
+      return res ? { t: 'tool', col: toolCol, res, c: fc, label: toolCol ? 'Water' : 'Hoe' } : null;
+    };
     const s = C.occupant(st.pos, fc);
     if (s >= 0) {
+      const grow = ivyWork();
+      if (grow) return grow;
+      if (C.wrapper(L, st.pos, s)) return { t: 'held', s, c: fc, label: 'Wrapped' };
       const mech = L.statues[s].mech;
       if (mech === 'carry') return { t: 'pick', s, c: fc, label: 'Pick up' };
       const res = C.act(L, st.pos, st.lever, { t: 'move', s, d: ctx.face }, pc);
@@ -1599,6 +1653,8 @@
       const res = C.act(L, st.pos, st.lever, { t: 'tool', c: fc, col }, pc);
       return { t: res ? 'tool' : 'toolno', col, res, c: fc, label: col ? 'Water' : 'Hoe' };
     }
+    const grow = ivyWork();
+    if (grow) return grow;
     const f = L.fixtureAt[fc];
     if (!f) return it && it.kind === 'shears' && canCut(fc) ? { t: 'cut', c: fc, label: 'Cut' } : null;
     const a = { t: f.type, f, c: fc, label: { sign: 'Read', plaque: 'Read', lever: 'Pull', bell: 'Ring', winch: 'Crank', spin: 'Turn', oracle: 'Ask' }[f.type] };
@@ -1663,8 +1719,10 @@
     } else if (a.t === 'oracle') {
       const S = L.rooms[a.f.room].statues, k = S.filter((q) => st.pos[q] === L.target[q]).length;
       toast('The crystal glows: ' + k + ' of ' + S.length + ' statues here stand in their final place.');
+    } else if (a.t === 'held') {
+      toast('The ' + C.wrapper(L, st.pos, a.s).name + ' ivy holds ' + L.statues[a.s].name + ' fast.' + (L.toolCols.includes(0) ? ' The hoe can cut it back.' : ''));
     } else if (a.t === 'toolno') {
-      toast(a.col ? 'Flowers already grow here. Only a bare bed takes new seed.' : 'This bed is already bare.');
+      toast(C.occupant(st.pos, a.c) >= 0 ? 'A statue stands on this bed.' : !a.col ? 'This bed is already bare.' : 'This bed is in full bloom. Clear it with the hoe to start again.');
     } else if (a.t === 'bed') {
       toast('A flowerbed. It wants a watering can or a hoe in your hand.');
     } else if ((a.t === 'winch' || a.t === 'spin') && !a.res) {
@@ -1678,7 +1736,15 @@
         const n = L.gates.filter((g) => g.kind === 'lever' && g.lever === a.f.lever).length;
         toast(n === 1 ? 'A ' + C.LEVER_NAMES[a.f.lever] + ' gate moves somewhere.' : n + ' ' + C.LEVER_NAMES[a.f.lever] + ' gates move at once.');
       } else if (a.t === 'lever') toast('Stone grinds in the ' + L.rooms[a.f.room].name + ' Garden.');
-      else if (a.t === 'tool') toast(a.col ? 'Fresh ' + C.FLOWERS[a.col] + ' spring up.' : 'The bed is bare soil again.');
+      else if (a.t === 'tool' && L.bedAt[a.c] < 0) {
+        const s = C.occupant(st.pos, a.c);
+        toast(!a.col ? (s >= 0 ? 'You cut the ivy back, and ' + L.statues[s].name + ' is free.' : 'You cut the ivy back a tile.')
+          : s >= 0 ? 'The ivy creeps up ' + L.statues[s].name + ' and wraps it tight.' : 'The ivy creeps onto the wet ground.');
+      } else if (a.t === 'tool') {
+        const v = a.res.pos[L.bedAt[a.c]];
+        toast(!a.col ? 'The bed is bare soil again.' : v > C.SPROUT ? C.COLOUR_NAMES[v - C.SPROUT][0].toUpperCase() + C.COLOUR_NAMES[v - C.SPROUT].slice(1) + '-tipped sprouts come up. Water them again to bloom.'
+          : 'The sprouts shoot up into tall ' + C.FLOWERS[v] + '.');
+      }
       else if (a.t === 'bell') {
         if (net.role !== 'guest' && !roomUndo[a.f.room].length) { toast('Nothing to take back. The ' + L.rooms[a.f.room].name + ' Garden is as you found it.'); return; }
         toast('The bell takes back the last move here.');
@@ -2218,9 +2284,16 @@
   // Take on the host's state. Everything in g came over the room, so it is checked before use.
   function applyShared(g) {
     const n = L.statues.length, old = st.pos, pos = [];
-    for (let i = 0; i < g.pos.length && i < 40; i++) { const v = g.pos[i]; if (Number.isInteger(v) && v >= -1 && v < L.cells.length) pos[i] = v; }
-    for (let q = 0; q < n; q++) if (pos[q] === undefined) return;
-    for (const room of L.rooms) for (const b of room.beds) if (!(pos[b.slot] >= 0 && pos[b.slot] <= 3)) return;
+    for (let i = 0; i < g.pos.length && i < 48; i++) { const v = g.pos[i]; if (Number.isInteger(v) && v >= -1 && v < Math.max(L.cells.length, 1024)) pos[i] = v; }
+    for (let q = 0; q < n; q++) if (pos[q] === undefined || pos[q] >= L.cells.length) return;
+    for (const room of L.rooms) {
+      for (const b of room.beds) { const v = pos[b.slot]; if (!(v >= 0 && v <= 6) && !(v > C.SPROUT && v <= C.SPROUT + 3)) return; }
+      // An ivy's path must stay on its own plot's floor.
+      for (const iv of room.ivies) {
+        const v = pos[iv.slot];
+        if (!(v >= 0 && C.ivyLen(v) <= 3) || C.ivyPath(L, iv, v).some((c) => L.roomOf[c] !== iv.room)) return;
+      }
+    }
     const il = items.map((it) => it.home), ih = {};
     if (Array.isArray(g.il)) for (let i = 0; i < items.length; i++) { const v = g.il[i]; if (Number.isInteger(v) && v >= -2 && v < L.cells.length) il[i] = v; }
     if (Array.isArray(g.ih)) for (const e of g.ih.slice(0, 16)) {
@@ -3208,7 +3281,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
+  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
