@@ -2154,6 +2154,76 @@
   function sball(r, color, x, y, z, sy, sway) {
     inst('s' + [r, color, sway].join(), () => new THREE.SphereGeometry(r, 8, 6), () => mat(color, sway ? { sway } : undefined), x, y, z, 1, sy || 1, 1);
   }
+  // Fixed flowers: small models built from squashed balls, one species per colour (named in Core's FLOWERS).
+  // Every part of one colour shares a batch.
+  // fsink, when set, collects the parts instead (a flowerbed builds its own meshes to show and hide).
+  let fsink = null;
+  function fpart(hex, x, y, z, sx, sy, sz, ry) {
+    if (fsink) { fsink.balls.push({ x, y, z, sx, sy, sz, ry, col: new THREE.Color(hex) }); return; }
+    inst('f' + hex, () => new THREE.SphereGeometry(1, 7, 5), () => mat(hex, { sway: BLOOM }), x, y, z, sx, sy, sz, ry);
+  }
+  const tint = (hex, l) => new THREE.Color(hex).offsetHSL(0, 0, l).getHex();
+  // lift raises the head and grow scales the whole flower: flowerbed blooms stand taller than fixed ones.
+  function fixedFlower(col, x, z, R, lift, grow) {
+    lift = lift || 0; grow = grow || 1;
+    const hex = FLOWER_HEX[col], s = (0.85 + R.r() * 0.45) * grow, a0 = R.r() * 6.28, light = tint(hex, 0.1), dark = tint(hex, -0.08);
+    // A ring of n petals at height h: each one a squashed ball, long side pointing outward.
+    const ring = (n, rad, h, len, wide, thick, pHex, turn) => {
+      for (let k = 0; k < n; k++) {
+        const a = a0 + (turn || 0) + k * 6.283 / n;
+        fpart(pHex, x + Math.cos(a) * rad * s, h, z + Math.sin(a) * rad * s, len * s, thick * s, wide * s, -a);
+      }
+    };
+    const stem = (h, lean) => {
+      const w = 0.018 * grow;
+      if (fsink) fsink.stems.push({ x, y: h / 2, z, sx: w, sy: h, sz: w, col: new THREE.Color(0x3f7d4a) });
+      else inst('fstem', () => new THREE.BoxGeometry(1, 1, 1), () => mat(0x3f7d4a, { sway: BLOOM }), x, h / 2, z, w, h, w);
+      for (let k = 0; k < (lift ? 2 : 1); k++) {
+        const a = R.r() * 6.28, d = 0.04 * grow;
+        fpart(0x4f9a57, x + Math.cos(a) * d, h * ((lean || 0.4) + k * 0.25), z + Math.sin(a) * d, 0.05 * grow, 0.01 * grow, 0.022 * grow, -a);
+      }
+    };
+    if (col === 1) {          // poppies: four broad cupped petals around a dark heart
+      const h = 0.13 + R.r() * 0.08 + lift;
+      stem(h);
+      ring(4, 0.042, h, 0.058, 0.058, 0.02, hex);
+      ring(4, 0.03, h + 0.012, 0.04, 0.04, 0.018, dark, 0.785);
+      fpart(0x2b2230, x, h + 0.022, z, 0.024 * s, 0.016 * s, 0.024 * s);
+    } else if (col === 2) {   // bluebells: a nodding stem hung with three bells
+      const h = 0.2 + R.r() * 0.07 + lift, a = a0;
+      stem(h, 0.25);
+      for (let k = 0; k < 4; k++) {
+        const d = (0.02 + k * 0.03) * s, by = h - k * 0.04 * s, side = (k % 2 ? 1 : -1) * 0.012 * s;
+        const bx = x + Math.cos(a) * d - Math.sin(a) * side, bz = z + Math.sin(a) * d + Math.cos(a) * side;
+        fpart(0x3f7d4a, bx, by + 0.045 * s, bz, 0.016 * s, 0.016 * s, 0.016 * s);
+        fpart(k % 2 ? light : hex, bx, by, bz, 0.04 * s, 0.052 * s, 0.04 * s);
+        fpart(k % 2 ? hex : dark, bx, by - 0.03 * s, bz, 0.044 * s, 0.02 * s, 0.044 * s);
+      }
+    } else if (col === 3) {   // buttercups: five small round petals, low to the ground
+      const h = 0.06 + R.r() * 0.07 + lift;
+      stem(h);
+      ring(5, 0.034, h, 0.034, 0.034, 0.015, hex);
+      fpart(0xe0901c, x, h + 0.01, z, 0.02 * s, 0.014 * s, 0.02 * s);
+    } else if (col === 4) {   // asters: many thin rays around a yellow eye
+      const h = 0.1 + R.r() * 0.08 + lift;
+      stem(h);
+      ring(9, 0.046, h, 0.04, 0.016, 0.01, hex);
+      ring(9, 0.036, h + 0.006, 0.03, 0.014, 0.01, light, 0.35);
+      fpart(0xf2c230, x, h + 0.012, z, 0.026 * s, 0.018 * s, 0.026 * s);
+    } else if (col === 5) {   // marigolds: a ruffled pom of stacked rings
+      const h = 0.1 + R.r() * 0.07 + lift;
+      stem(h);
+      ring(7, 0.046, h, 0.032, 0.03, 0.02, dark);
+      ring(6, 0.028, h + 0.016, 0.028, 0.026, 0.02, hex, 0.5);
+      fpart(light, x, h + 0.032, z, 0.026 * s, 0.02 * s, 0.026 * s);
+    } else {                  // zinnias: two flat layers of petals and a gold heart
+      const h = 0.12 + R.r() * 0.07 + lift;
+      stem(h);
+      ring(6, 0.05, h, 0.036, 0.032, 0.012, hex);
+      ring(6, 0.03, h + 0.01, 0.028, 0.024, 0.012, light, 0.52);
+      fpart(0xd9a43a, x, h + 0.02, z, 0.02 * s, 0.016 * s, 0.02 * s);
+    }
+  }
   // Each batch is cut into square chunks of the map, and each chunk gets a bounding sphere around its
   // own instances, so the camera skips the chunks it cannot see. (three r128 never culls an InstancedMesh
   // by itself: it would only know the bounds of one instance.) The chunks share the batch's buffers.
@@ -2346,12 +2416,12 @@
     const patch = (v, fill) => { const g = new THREE.Group(); fill(g); g.position.set(x, 0, y); g.visible = false; world.add(g); patches[v] = g; };
     for (let col = 1; col <= 6; col++) {
       patch(col, (g) => {
-        for (const [fx, fz, h] of spots) {
-          g.add(box(0.035, h, 0.035, 0x3f7d4a, fx, h / 2, fz, FLOWERY));
-          g.add(box(0.12, 0.03, 0.06, 0x4f9a57, fx + 0.04, h * 0.45, fz, FLOWERY));
-          const m = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), mat(FLOWER_HEX[col], FLOWERY));
-          m.position.set(fx, h + 0.04, fz); g.add(m);
-        }
+        // The same species as the fixed flowers of this colour, grown tall.
+        const RB = C.makeRng(b.c * 31 + col), sink = fsink = { balls: [], stems: [] };
+        for (const [fx, fz, h] of spots) fixedFlower(col, fx, fz, RB, h - 0.14, 1.45);
+        fsink = null;
+        ivyBatch(g, new THREE.SphereGeometry(1, 7, 5), sink.balls);
+        ivyBatch(g, new THREE.BoxGeometry(1, 1, 1), sink.stems);
       });
     }
     for (let col = 1; col <= 3; col++) {
@@ -3437,7 +3507,14 @@
           const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.3, depthWrite: false }));
           patch.rotation.x = -Math.PI / 2; patch.position.set(x, 0.006, y);
           world.add(patch);
-          for (let i = 0; i < 6; i++) sball(0.07, hex, x + (R.r() - 0.5) * 0.74, 0.1, y + (R.r() - 0.5) * 0.74, 1, BLOOM);
+          // Seven or so flowers, kept apart, with tufts of leaves between them.
+          const spots = [];
+          for (let tries = 0; tries < 40 && spots.length < 8; tries++) {
+            const fx = (R.r() - 0.5) * 0.76, fz = (R.r() - 0.5) * 0.76;
+            if (spots.every((q) => Math.hypot(q[0] - fx, q[1] - fz) > 0.2)) spots.push([fx, fz]);
+          }
+          for (const [fx, fz] of spots) fixedFlower(L.flower[c], x + fx, y + fz, R);
+          for (let i = 0; i < 5; i++) fpart(0x4f9a57, x + (R.r() - 0.5) * 0.8, 0.02, y + (R.r() - 0.5) * 0.8, 0.07, 0.012, 0.03, R.r() * 3);
         }
         if (L.pond[c]) {
           sbox(0.96, 0.05, 0.96, 0x6fb7d9, x, 0.0, y, 'water');
