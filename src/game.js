@@ -102,14 +102,14 @@
     const key = color + JSON.stringify(opts || {});
     if (matCache[key]) return matCache[key];
     const o = Object.assign({ color, gradientMap: gradMap }, opts || {});
-    const sway = o.sway || 0, water = !!o.water;
-    delete o.sway; delete o.water;
+    const sway = o.sway || 0, water = !!o.water, mass = !!o.mass;
+    delete o.sway; delete o.water; delete o.mass;
     if (o.tex) { o.map = themeTex[o.tex]; delete o.tex; }
     const m = new THREE.MeshToonMaterial(o);
     if (sway || water) {
       m.onBeforeCompile = (sh) => {
         sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir;
-        if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway));
+        if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, mass));
         if (water) {
           sh.fragmentShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.fragmentShader.replace('#include <map_fragment>', [
             '#ifdef USE_MAP',
@@ -120,22 +120,30 @@
             '#endif'].join('\n'));
         }
       };
-      m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '');
+      m.customProgramCacheKey = () => 'rg' + sway.toFixed(4) + (water ? 'w' : '') + (mass ? 'm' : '');
     }
     return (matCache[key] = m);
   }
-  function swayChunk(sway) {
+  // Each plant shears as one piece: its timing comes from where it stands (the origin of its mesh or
+  // instance), not from each vertex, so it never warps like a heat haze. Only the hedge mass, one mesh
+  // for the whole maze, times each vertex by its own place, slowly enough that it rolls rather than warps.
+  // Higher up, the bend runs a little late, so each sway climbs the plant from the ground up.
+  function swayChunk(sway, mass) {
     return [
       'vec4 rgW = vec4( transformed, 1.0 );',
+      'vec4 rgA = vec4( 0.0, 0.0, 0.0, 1.0 );',
       '#ifdef USE_INSTANCING',
       '  rgW = instanceMatrix * rgW;',
+      '  rgA = instanceMatrix * rgA;',
       '#endif',
       'rgW = modelMatrix * rgW;',
-      'float rgAlong = dot( rgW.xz, uWind );',
-      'float rgP = uTime * 1.7 - rgAlong * 0.9;',
+      mass ? 'rgA = rgW;' : 'rgA = modelMatrix * rgA;',
+      'float rgH = max( rgW.y, 0.0 );',
+      'float rgAlong = dot( rgA.xz, uWind );',
+      'float rgP = uTime * 1.7 - rgAlong * 0.9 - rgH * 1.3;',
       'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
-      'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + rgW.x * 1.7 + rgW.z * 1.3 ) * 0.35 + 0.6;',
-      'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * max( rgW.y, 0.0 );',
+      'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + ' + (mass ? '0.0' : 'rgA.x * 0.7 + rgA.z * 0.5') + ' ) * 0.35 + 0.6;',
+      'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * rgH;',
       'vec4 mvPosition = viewMatrix * rgW;',
       'gl_Position = projectionMatrix * mvPosition;'].join('\n');
   }
@@ -1447,7 +1455,7 @@
         }
       }
     }
-    const hedgeMat = mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH }), wallMat = mat(th.wall, { tex: 'wall', vertexColors: true });
+    const hedgeMat = mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH, mass: true }), wallMat = mat(th.wall, { tex: 'wall', vertexColors: true });
     for (const m of [hedgeMat, wallMat]) if (!aoMats.includes(m)) aoMats.push(m);
     world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), hedgeMat));
     world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), wallMat));
