@@ -3549,8 +3549,218 @@
     },
   };
   // Decide which marvels this garden has: the big sites the generator left, plus a stream or small ones.
+  // ---------- the stream ----------
+  // A stream never stands alone: it rises at the pond marvel when the garden has one, and otherwise
+  // comes in over one edge of the garden; either way it leaves over an edge and runs on into the woods.
+  // It is scenery only. It follows the hedges (their tiles are lowered into a channel), bends where
+  // that is easier, and crosses a path only straight on, between two hedges, under a bridge: so the
+  // walkable maze stays exactly as the generator made it.
+  let riverPlan = null;
+  const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];      // north, east, south, west
+  const leftOf = (d) => [DIRS[d][1], -DIRS[d][0]];      // the left hand side when heading d
+  function planStream(R, plan) {
+    const W = L.W, H = L.H, OUTSIDE = 14;
+    const kind = (c) => (c === L.cut ? T.HEDGE : L.cells[c]);   // a hedge cut later still counts, so the course never changes
+    const taken = new Set([L.start, L.shearsCell, L.sillyCell].concat(L.keys.map((k) => k.c), L.tools.map((t) => t.c)));
+    const hedgeOk = (c) => kind(c) === T.HEDGE && !L.fixtureAt[c] && !lowCell.has(c) && ![c - W, c + 1, c + W, c - 1].some((q) => L.gateAt[q]);
+    const bridgeOk = (c) => kind(c) === T.PATH && !L.gateAt[c] && !L.fixtureAt[c] && !taken.has(c);
+    const sideOf = (x, y) => (y === 0 ? 0 : x === W - 1 ? 1 : y === H - 1 ? 2 : x === 0 ? 3 : -1);
+    const corner = (x, y) => (x === 0 || x === W - 1) && (y === 0 || y === H - 1);
+    const pond = plan.big.find((b) => b.kind === 'pond');
+    for (let attempt = 0; attempt < 6; attempt++) {
+      // Soft hills of cost, so the cheapest course wanders instead of running dead straight.
+      const GS = 4, gw = Math.ceil(W / GS) + 2, gh = Math.ceil(H / GS) + 2, grid = [];
+      for (let i = 0; i < gw * gh; i++) grid.push(R.r());
+      const noise = (x, y) => {
+        const fx = x / GS, fy = y / GS, ix = fx | 0, iy = fy | 0, tx = fx - ix, ty = fy - iy, g = (a, b) => grid[b * gw + a];
+        return (g(ix, iy) * (1 - tx) + g(ix + 1, iy) * tx) * (1 - ty) + (g(ix, iy + 1) * (1 - tx) + g(ix + 1, iy + 1) * tx) * ty;
+      };
+      // Where it starts: beside the pond's middle on any side, or at a random spot on a random edge.
+      const sources = [];
+      let fromSide = -1;
+      if (pond) {
+        for (let d = 0; d < 4; d++) sources.push({ c: pond.c + DIRS[d][0] + DIRS[d][1] * W, d, spill: true });
+      } else {
+        fromSide = R.int(0, 3);
+        const cells = [];
+        const span = fromSide % 2 ? H : W;
+        for (let i = Math.ceil(span * 0.2); i < span * 0.8; i++) {   // well away from the corners
+          const x = fromSide === 0 || fromSide === 2 ? i : fromSide === 1 ? W - 1 : 0, y = fromSide === 0 ? 0 : fromSide === 2 ? H - 1 : i;
+          if (hedgeOk(y * W + x)) cells.push(y * W + x);
+        }
+        if (!cells.length) continue;
+        sources.push({ c: R.pick(cells), d: (fromSide + 2) % 4, spill: false });
+      }
+      // Cheapest course over (tile, heading), by Dijkstra with a binary heap.
+      const dist = new Float64Array(W * H * 4).fill(Infinity), from = new Int32Array(W * H * 4).fill(-1), heap = [];
+      const push = (k, v) => {
+        dist[k] = v; let i = heap.length; heap.push(k);
+        while (i > 0) { const p = (i - 1) >> 1; if (dist[heap[p]] <= dist[heap[i]]) break; const t = heap[p]; heap[p] = heap[i]; heap[i] = t; i = p; }
+      };
+      const pop = () => {
+        const top = heap[0], last = heap.pop();
+        if (heap.length) {
+          heap[0] = last;
+          for (let i = 0; ;) {
+            const a = i * 2 + 1, b = a + 1; let m = i;
+            if (a < heap.length && dist[heap[a]] < dist[heap[m]]) m = a;
+            if (b < heap.length && dist[heap[b]] < dist[heap[m]]) m = b;
+            if (m === i) break;
+            const t = heap[m]; heap[m] = heap[i]; heap[i] = t; i = m;
+          }
+        }
+        return top;
+      };
+      const starts = new Map(sources.map((q) => [q.c, q]));
+      for (const q of sources) push(q.c * 4 + q.d, 0);
+      let goal = -1;
+      const done = new Uint8Array(W * H * 4);
+      while (heap.length) {
+        const k = pop();
+        if (done[k]) continue;
+        done[k] = 1;
+        const c = k >> 2, d = k & 3, x = c % W, y = (c / W) | 0, src = starts.get(c);
+        if (sideOf(x, y) >= 0 && !src) { goal = k; break; }
+        const overPath = !src && kind(c) === T.PATH;       // this tile is a bridge
+        for (const nd of [d, (d + 1) % 4, (d + 3) % 4]) {
+          if (nd !== d && (overPath || src)) continue;     // a bridge and the first tile run straight
+          const nx = x + DIRS[nd][0], ny = y + DIRS[nd][1], n = ny * W + nx;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H || corner(nx, ny) || starts.has(n)) continue;
+          const edge = sideOf(nx, ny);
+          let cost = 1 + noise(nx, ny) * 5 + (nd !== d ? 0.4 : 0);
+          if (edge >= 0) {
+            // The outer hedge is crossed straight outward. A stream that came in over an edge leaves by the
+            // far one, so it runs right through the garden.
+            if (edge !== nd || (fromSide >= 0 && edge !== (fromSide + 2) % 4) || !hedgeOk(n)) continue;
+          } else if (hedgeOk(n)) {
+            // fine
+          } else if (bridgeOk(n) && !overPath) cost += 6;
+          else continue;
+          const nk = n * 4 + nd;
+          if (!done[nk] && dist[k] + cost < dist[nk]) { from[nk] = k; push(nk, dist[k] + cost); }
+        }
+      }
+      if (goal < 0) continue;
+      const course = [];
+      for (let k = goal; k >= 0; k = from[k]) course.unshift({ c: k >> 2, din: k & 3 });
+      // Long enough to be a stream, and never doubling back beside itself.
+      if (course.length < (pond ? 3 : 8)) continue;
+      const at = new Map(course.map((n, i) => [n.c, i]));
+      if (course.some((n, i) => [n.c - W, n.c + 1, n.c + W, n.c - 1].some((q) => at.has(q) && Math.abs(at.get(q) - i) > 1))) continue;
+      const nodes = course.map((n, i) => {
+        const next = course[i + 1];
+        return { c: n.c, x: n.c % W, z: (n.c / W) | 0, din: n.din, dout: next ? next.din : n.din, spill: i === 0 && !!pond, bridge: !(i === 0 && pond) && kind(n.c) === T.PATH, out: false };
+      });
+      const beyond = (n, sign, k) => ({ c: -1, x: n.x + DIRS[sign > 0 ? n.dout : n.din][0] * k * sign, z: n.z + DIRS[sign > 0 ? n.dout : n.din][1] * k * sign, din: sign > 0 ? n.dout : n.din, dout: sign > 0 ? n.dout : n.din, spill: false, bridge: false, out: true });
+      const first = nodes[0], last = nodes[nodes.length - 1], all = [];
+      if (!pond) for (let k = OUTSIDE; k >= 1; k--) all.push(beyond(first, -1, k));
+      all.push(...nodes);
+      for (let k = 1; k <= OUTSIDE; k++) all.push(beyond(last, 1, k));
+      return { nodes: all, low: nodes.filter((n) => !n.spill && !n.bridge).map((n) => n.c), bridges: new Set(nodes.filter((n) => n.bridge).map((n) => n.c)) };
+    }
+    return null;
+  }
+  // Draws the stream: one ribbon of water whose texture runs along it (so the flow follows every bend),
+  // the channel it lies in, rounded banks at the bends, and a plank bridge wherever a path crosses.
+  function buildStream(rv, R, f) {
+    const LVL = -0.15, OUT = -0.19, kerb = shade(th.stone, 1.05), bed = shade(th.stone, 0.8);
+    const pebble = (x, y, z, r) => inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x, y, z, r, r * 0.6, r);
+    // Cross-sections of the water, in order: left edge, right edge, height, distance along, and how far across each edge is.
+    const secs = [];
+    let s = 0;
+    const flat = (px, pz, d, hw, y) => { const l = leftOf(d); secs.push([px + l[0] * hw, pz + l[1] * hw, px - l[0] * hw, pz - l[1] * hw, y, s, 0.5 - hw, 0.5 + hw]); };
+    const tops = { pos: [], uv: [] }, stones = { pos: [], nor: [] };
+    const tri = (o, a, b, c, n) => { o.pos.push(...a, ...b, ...c); if (o.nor) o.nor.push(...n, ...n, ...n); };
+    rv.nodes.forEach((n, i) => {
+      const d = DIRS[n.din], e = DIRS[n.dout], prev = rv.nodes[i - 1], next = rv.nodes[i + 1], l = leftOf(n.din);
+      if (n.spill) {
+        // The pond brims over: a shallow sheet down its rim and across the grass to the channel.
+        s = 0;
+        flat(n.x + d[0] * 0.05, n.z + d[1] * 0.05, n.din, 0.26, 0.112); s += 0.17;
+        flat(n.x + d[0] * 0.22, n.z + d[1] * 0.22, n.din, 0.34, 0.03); s += 0.28;
+        flat(n.x + d[0] * 0.5, n.z + d[1] * 0.5, n.din, 0.4, 0.03);
+        for (const a of [0.2, 0.34, 0.47]) for (const sd of [-1, 1]) pebble(n.x + d[0] * a + l[0] * sd * (0.36 + a * 0.16), 0.03, n.z + d[1] * a + l[1] * sd * (0.36 + a * 0.16), f(0.05, 0.08));
+        return;
+      }
+      if (i === 0) flat(n.x - d[0] * 0.5, n.z - d[1] * 0.5, n.din, n.out ? 0.43 : 0.49, n.out ? OUT : LVL);
+      let len = 1;
+      if (prev && prev.spill && n.din === n.dout) { s += 0.1; len = 0.9; flat(n.x - d[0] * 0.4, n.z - d[1] * 0.4, n.din, 0.49, LVL); }
+      if (n.din === n.dout) {
+        s += len;
+        const inner = !n.out || (next && !next.out);
+        flat(n.x + d[0] * 0.5, n.z + d[1] * 0.5, n.din, inner ? 0.49 : 0.43, inner ? LVL : OUT);
+      } else {
+        // A bend: a quarter ring about the tile's corner between the way in and the way out.
+        const px = n.x - d[0] * 0.5 + e[0] * 0.5, pz = n.z - d[1] * 0.5 + e[1] * 0.5, lefty = l[0] === e[0] && l[1] === e[1], s0 = s, N = 8;
+        const ray = (t) => [-e[0] * Math.cos(t) + d[0] * Math.sin(t), -e[1] * Math.cos(t) + d[1] * Math.sin(t)];
+        for (let k = 1; k <= N; k++) {
+          const t = k / N * Math.PI / 2, q = ray(t), a = [px + q[0] * 0.01, pz + q[1] * 0.01], b = [px + q[0] * 0.99, pz + q[1] * 0.99];
+          s = s0 + t * 0.5;
+          secs.push(lefty ? [a[0], a[1], b[0], b[1], LVL, s, 0.01, 0.99] : [b[0], b[1], a[0], a[1], LVL, s, 0.01, 0.99]);
+        }
+        // The outer bank: a stone kerb round the bend, a wall down to the water, and turf in the corner behind.
+        for (let k = 0; k < N; k++) {
+          const t0 = k / N * Math.PI / 2, t1 = (k + 1) / N * Math.PI / 2, q0 = ray(t0), q1 = ray(t1);
+          const far = (t) => 1 / Math.max(Math.abs(Math.cos(t)), Math.abs(Math.sin(t)));
+          const P = (q, r, y) => [px + q[0] * r, y, pz + q[1] * r];
+          tri(stones, P(q0, 0.93, 0), P(q0, 1, 0), P(q1, 1, 0), [0, 1, 0]); tri(stones, P(q0, 0.93, 0), P(q1, 1, 0), P(q1, 0.93, 0), [0, 1, 0]);
+          const nn = [-(q0[0] + q1[0]) / 2, 0, -(q0[1] + q1[1]) / 2];
+          tri(stones, P(q0, 0.93, 0), P(q1, 0.93, 0), P(q1, 0.93, -0.2), nn); tri(stones, P(q0, 0.93, 0), P(q1, 0.93, -0.2), P(q0, 0.93, -0.2), nn);
+          const turf = [P(q0, 1, 0), P(q0, far(t0), 0), P(q1, far(t1), 0), P(q1, 1, 0)];
+          for (const [a, b, c] of [[0, 1, 2], [0, 2, 3]]) { tri(tops, turf[a], turf[b], turf[c]); for (const p of [turf[a], turf[b], turf[c]]) tops.uv.push(p[0] - n.x + 0.5, 0.5 - (p[2] - n.z)); }
+        }
+        world.add(cyl(0.07, 0.07, 0.2, kerb, px, -0.1, pz, 10));
+      }
+      if (n.out) {
+        // Beyond the garden it runs on the open ground, with pebbles and reeds along it.
+        for (const sd of [-1, 1]) {
+          if (R.r() < 0.7) pebble(n.x + d[0] * f(-0.4, 0.4) + l[0] * sd * f(0.42, 0.52), OUT, n.z + d[1] * f(-0.4, 0.4) + l[1] * sd * f(0.42, 0.52), f(0.06, 0.13));
+          if (R.r() < 0.3) { const rh = f(0.3, 0.6); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), n.x + d[0] * f(-0.4, 0.4) + l[0] * sd * 0.47, rh / 2 + OUT, n.z + d[1] * f(-0.4, 0.4) + l[1] * sd * 0.47, 0.04, rh, 0.04); }
+        }
+        return;
+      }
+      sbox(1, 0.03, 1, bed, n.x, -0.195, n.z);
+      if (n.din !== n.dout) return;
+      const alongX = d[0] !== 0;
+      for (const sd of [-1, 1]) sbox(alongX ? 1 : 0.07, 0.19, alongX ? 0.07 : 1, kerb, n.x + l[0] * sd * 0.465, -0.095, n.z + l[1] * sd * 0.465);
+      if (n.bridge) {
+        // Planks laid along the stream, on two beams from bank to bank, with a rail on each open side.
+        for (let k = -2; k <= 2; k++) sbox(alongX ? 0.76 : 0.19, 0.05, alongX ? 0.19 : 0.76, shade(th.wood, k % 2 ? 1.25 : 1.1), n.x + l[0] * k * 0.2, -0.025, n.z + l[1] * k * 0.2);
+        for (const sd of [-1, 1]) {
+          const ox = d[0] * sd, oz = d[1] * sd, dark = shade(th.wood, 0.8);
+          sbox(alongX ? 0.08 : 1, 0.07, alongX ? 1 : 0.08, dark, n.x + ox * 0.3, -0.085, n.z + oz * 0.3);
+          for (const k of [-1, 0, 1]) sbox(0.07, 0.36, 0.07, dark, n.x + ox * 0.36 + l[0] * k * 0.44, 0.18, n.z + oz * 0.36 + l[1] * k * 0.44);
+          sbox(alongX ? 0.06 : 0.96, 0.05, alongX ? 0.96 : 0.06, th.wood, n.x + ox * 0.36, 0.34, n.z + oz * 0.36);
+          sbox(alongX ? 0.04 : 0.9, 0.04, alongX ? 0.9 : 0.04, th.wood, n.x + ox * 0.36, 0.19, n.z + oz * 0.36);
+        }
+        return;
+      }
+      if (R.r() < 0.6) pebble(n.x + f(-0.3, 0.3), LVL, n.z + f(-0.3, 0.3), f(0.09, 0.15));
+      if (R.r() < 0.25) { const lx = n.x + f(-0.2, 0.2), lz = n.z + f(-0.2, 0.2); fpart(th.leaf, lx, LVL + 0.006, lz, 0.13, 0.008, 0.12, f(0, 3)); fpart(th.acc[0], lx, LVL + 0.03, lz, 0.045, 0.025, 0.045); fpart(0xf2c230, lx, LVL + 0.05, lz, 0.014, 0.012, 0.014); }
+      if (R.r() < 0.3) { const rh = f(0.3, 0.55), sd = R.r() < 0.5 ? -0.36 : 0.36, run = f(-0.4, 0.4); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), n.x + d[0] * run + l[0] * sd, rh / 2 + LVL, n.z + d[1] * run + l[1] * sd, 0.04, rh, 0.04); }
+    });
+    // The water: quads between one cross-section and the next. u counts tiles travelled, v goes bank to bank.
+    const pos = [], uv = [], nor = [];
+    for (let i = 0; i + 1 < secs.length; i++) {
+      const a = secs[i], b = secs[i + 1];
+      const A = [a[0], a[4], a[1], a[5], a[6]], B = [a[2], a[4], a[3], a[5], a[7]], C2 = [b[2], b[4], b[3], b[5], b[7]], D = [b[0], b[4], b[1], b[5], b[6]];
+      for (const p of [A, B, C2, A, C2, D]) { pos.push(p[0], p[1], p[2]); uv.push(p[3], p[4]); nor.push(0, 1, 0); }
+    }
+    const geoOf = (p, n, u) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(n || p.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+      if (u) g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
+      return g;
+    };
+    world.add(new THREE.Mesh(geoOf(pos, nor, uv), mat(th.water, { tex: 'water', water: true, flow: [1, 0], side: THREE.DoubleSide })));
+    if (stones.pos.length) {
+      world.add(new THREE.Mesh(geoOf(stones.pos, stones.nor), mat(kerb, { side: THREE.DoubleSide })));
+      world.add(new THREE.Mesh(geoOf(tops.pos, null, tops.uv), mat(th.grass, { tex: 'grass', side: THREE.DoubleSide })));
+    }
+  }
   function planMarvels(R) {
-    const W = L.W, H = L.H, plan = { big: [], small: [], stream: [] };
+    const W = L.W, H = L.H, plan = { big: [], small: [], stream: [], river: null };
     const bigKinds = R.shuffle(Object.keys(BIG));
     L.marvels.forEach((m, i) => plan.big.push({ kind: bigKinds[i], c: m.c }));
     const free = (c) => {
@@ -3561,16 +3771,9 @@
     const want = R.shuffle(['stream', 'sundial', 'lantern', 'hive']).slice(0, Math.max(0, R.int(2, 3) - plan.big.length));
     for (let kind of want) {
       if (kind === 'stream') {
-        const runs = [];
-        for (const step of [1, W]) for (let c = 0; c < W * H; c++) {
-          if (!free(c) || free(c - step)) continue;
-          const run = [];
-          for (let q = c; free(q) && (step === W || ((q / W) | 0) === ((c / W) | 0)); q += step) run.push(q);
-          if (run.length >= 3) runs.push(run);
-        }
-        if (runs.length) {
-          runs.sort((a, b) => b.length - a.length);
-          plan.stream = R.pick(runs.slice(0, 4)).slice(0, 8);
+        const rv = planStream(R, plan);
+        if (rv) {
+          plan.river = rv; plan.stream = rv.low;
           plan.stream.forEach((c) => lowCell.add(c));
           continue;
         }
@@ -3677,21 +3880,12 @@
           pillarMesh.push({ m, c });
         }
       } else if (t === T.PATH || t === T.DOOR) {
-        sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
+        if (!(plan.river && plan.river.bridges.has(c))) sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
       } else if (t === T.MARVEL) {
         sbox(1, 0.2, 1, th.room[0][(x + y) % 2], x, -0.1, y, 'grass');
       } else if (t === T.HEDGE && lowCell.has(c)) {
         if (plan.stream.includes(c)) {
-          // A stone-lined channel: the water lies well below the banks and runs one way along it.
-          const st = plan.stream, alongX = st[1] - st[0] === 1, dir = C.mix(L.seed, 0x57, 3) & 1 ? 1 : -1;
-          const flow = alongX ? [dir, 0] : [0, dir], lvl = -0.15;
-          sbox(1, 0.03, 1, shade(th.stone, 0.8), x, -0.195, y);
-          inst('flow' + flow, () => new THREE.BoxGeometry(1, 0.03, 1), () => mat(th.water, { tex: 'water', water: true, flow }), x, lvl - 0.015, y);
-          for (const e of [-1, 1]) sbox(alongX ? 1 : 0.07, 0.19, alongX ? 0.07 : 1, shade(th.stone, 1.05), x + (alongX ? 0 : e * 0.465), -0.095, y + (alongX ? e * 0.465 : 0));
-          for (const [end, e] of [[st[0], -1], [st[st.length - 1], 1]]) if (c === end) sbox(alongX ? 0.07 : 1, 0.19, alongX ? 1 : 0.07, shade(th.stone, 0.95), x + (alongX ? e * 0.465 : 0), -0.095, y + (alongX ? 0 : e * 0.465));
-          if (R.r() < 0.6) { const pr = f(0.09, 0.15); inst('pebble', () => new THREE.SphereGeometry(1, 8, 6), () => mat(th.stone), x + f(-0.3, 0.3), lvl, y + f(-0.3, 0.3), pr, pr * 0.6, pr); }
-          if (R.r() < 0.35) { const lx = x + f(-0.2, 0.2), lz = y + f(-0.2, 0.2); fpart(th.leaf, lx, lvl + 0.006, lz, 0.13, 0.008, 0.12, f(0, 3)); fpart(th.acc[0], lx, lvl + 0.03, lz, 0.045, 0.025, 0.045); fpart(0xf2c230, lx, lvl + 0.05, lz, 0.014, 0.012, 0.014); }
-          if (R.r() < 0.3) { const rh = f(0.3, 0.55), side = R.r() < 0.5 ? -0.36 : 0.36, run = f(-0.4, 0.4); inst('reed', () => new THREE.BoxGeometry(1, 1, 1), () => mat(th.leaf, REEDY), x + (alongX ? run : side), rh / 2 + lvl, y + (alongX ? side : run), 0.04, rh, 0.04); }
+          // The stream: buildStream draws it.
         } else {
           sbox(1, 0.2, 1, th.grass, x, -0.1, y, 'grass');
           sbox(0.9, 0.1, 0.9, th.wall, x, 0.05, y, 'wall');
@@ -3730,7 +3924,10 @@
         spinMesh.set(room.spin, table);
       }
     });
-    // The woods outside the garden wall, in this theme's kind of tree.
+    riverPlan = plan.river;
+    if (plan.river) buildStream(plan.river, R, f);
+    const wet = plan.river ? plan.river.nodes.filter((n) => n.out) : [];
+    // The woods outside the garden wall, in this theme's kind of tree. None grows in the stream.
     const fo = th.forest;
     // Deep above and below the garden, where the camera looks; a thin fringe at the left and right.
     // Trees are dropped at random but never closer than a set gap, so the woods fill evenly:
@@ -3742,6 +3939,7 @@
         const along = R.r(), out = 1.2 + R.r() * (deep ? 12 : 3);
         const x = side === 1 ? W - 1 + out : side === 3 ? -out : along * (W + 10) - 5;
         const z = side === 0 ? -out : side === 2 ? H - 1 + out : along * (H + 4) - 2;
+        if (wet.some((n) => Math.abs(n.x - x) < 1.3 && Math.abs(n.z - z) < 1.3)) continue;
         if (spots.some((p) => Math.abs(p[0] - x) < GAP && Math.abs(p[1] - z) < GAP && Math.hypot(p[0] - x, p[1] - z) < GAP)) continue;
         spots.push([x, z]); made++;
       }
@@ -5609,7 +5807,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; },
+  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
