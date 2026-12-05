@@ -447,6 +447,7 @@
       case 'mirror': return (ax - ra.x0) + (bx - ra.x0) === ra.w - 1 && (ay - ra.y0) + (by - ra.y0) === ra.h - 1;
       case 'sight': return look(L, pos, c.a).seen === c.k;
       case 'range': return look(L, pos, c.a).open === c.k;
+      case 'bloomsee': return look(L, pos, c.a).blooms === c.k;
       case 'ownrow': return ay - ra.y0 + 1 === L.statues[c.a].num;
       case 'owncol': return ax - ra.x0 + 1 === L.statues[c.a].num;
       case 'sumfl': return flowerSum(L, pos, c.r1) > flowerSum(L, pos, c.r2);
@@ -1068,9 +1069,19 @@
     // kind: +1 about statues, -1 about plants alone, 0 about both.
     const kindOf = (t) => (!CLUE_TYPES[t].bed ? 1 : CLUE_TYPES[t].pure ? -1 : 0);
     const balance = () => { let bal = 0; for (const x of chosen) bal += kindOf(x.t); return bal; };
+    // No one kind of clue should be said more often than that either. This is a wish, not a rule: a kind said
+    // that often already is passed over while any other clue still helps.
+    const worn = (c) => chosen.filter((x) => x.t === c.t).length >= rowCap;
     const lean = (c) => {
       const k = kindOf(c.t);
       return k ? Math.min(6, Math.max(1 / 6, Math.pow(2.2, -k * balance()))) : 1;
+    };
+    // A kind with many true clues to offer (one per bed state, per pair of statues) would be drawn that many times
+    // as often as a kind with one. Each weight is shared out over the offers of its kind, so kinds draw evenly.
+    const even = (opts, ws) => {
+      const per = {};
+      for (const c of opts) per[c.t] = (per[c.t] || 0) + 1;
+      return ws.map((w, i) => w / per[opts[i].t]);
     };
     const sat = (r, arr, c) => {
       const S = L.rooms[r].slots;
@@ -1085,7 +1096,7 @@
       for (let guard = 0; guard < 6 && V.length > K; guard++) {
         const opts = [], ws = [];
         for (const c of mine) {
-          if (chosen.includes(c) || capped(c)) continue;
+          if (chosen.includes(c) || capped(c) || worn(c)) continue;
           let v = 0;
           for (const a of V) if (sat(r, a, c)) v++;
           if (v >= V.length || v < 2) continue;
@@ -1096,7 +1107,7 @@
           ws.push(tw(c.t) * lean(c) * (kindOf(c.t) === -1 ? 4 / strong : strong));
         }
         if (!opts.length) break;
-        const c = R.weighted(opts, ws);
+        const c = R.weighted(opts, even(opts, ws));
         chosen.push(c); usedTypes.add(c.t);
         V = V.filter((a) => sat(r, a, c));
       }
@@ -1111,9 +1122,9 @@
       const bal = balance();
       const crossed = chosen.some((x) => x.cross);
       const first = (c) => c.cross || (kindOf(c.t) === -1 && (bal > 0 || (bal === 0 && crossed)));
-      for (const pass of [true, false]) {
+      for (const pass of [0, 1, 2]) {
         for (const c of cands) {
-          if (first(c) !== pass || chosen.includes(c) || capped(c)) continue;
+          if ((worn(c) ? 2 : first(c) ? 0 : 1) !== pass || chosen.includes(c) || capped(c)) continue;
           const v = countSolutions(L, RD, chosen.concat([c]), target, 2000).count;
           if (v >= now) continue;
           opts.push(c);
@@ -1122,7 +1133,7 @@
         if (opts.length) break;
       }
       if (!opts.length) return null;
-      const c = R.weighted(opts, ws);
+      const c = R.weighted(opts, even(opts, ws));
       chosen.push(c); usedTypes.add(c.t);
     }
     if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
@@ -1599,10 +1610,14 @@
       if (gadgets.some((g) => g.bed)) {
         // One kind that names exact bed states is always among them, or the beds could not be pinned down.
         const exact = R.pick(['bedcount', 'bedrow']);
-        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bedeven', 'bedshare', 'bednear', 'onbed', 'bloomsee');
-        for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
+        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bedeven', 'bedshare', ...R.shuffle(['bednear', 'onbed', 'bloomsee']).slice(0, 2));
       }
-      if (gadgets.some((g) => g.ivy)) lang.push(...R.shuffle(IVY_PURE).slice(0, R.int(4, 5)), 'wrap', 'wrapcount', 'ivynear', 'ivybeds');
+      if (gadgets.some((g) => g.ivy)) {
+        // No plot holds both ivy and flowerbeds, and one ivy at most, so some ivy kinds have nothing to say here.
+        const ivyPlots = gadgets.filter((g) => g.ivy).length;
+        const can = IVY_PURE.filter((t) => t !== 'ivybloom' && (t !== 'ivylonger' || ivyPlots > 1));
+        lang.push(...R.shuffle(can).slice(0, R.int(4, 5)), ...R.shuffle(['wrap', 'wrapcount', 'ivynear']).slice(0, 2), 'ivybeds');
+      }
     }
     // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
     const base = BASE_SIZE[nRooms];
