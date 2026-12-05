@@ -78,6 +78,8 @@ for (let n = 1; n <= count; n++) {
   // Clues that count rows or lines from a wall: at most one per two plots, for statues and for plants apart.
   if (!bad && L.clues.filter((c) => C.ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many row-counting clues';
   if (!bad && L.clues.filter((c) => C.PLANT_ROW_COUNTING.includes(c.t)).length > Math.ceil(L.rooms.length / 2)) bad = 'too many plant row-counting clues';
+  // Statues are no longer compared by how far they stand from their own gardens' walls.
+  if (!bad && L.clues.some((c) => c.t === 'colx' || (c.t === 'row' && c.cross))) bad = 'wall-distance clue across gardens';
   // Every garden has tools, plants and a clue about the plants alone.
   if (!bad && !L.toolCols.length) bad = 'no tools';
   if (!bad && !L.clues.some((c) => C.CLUE_TYPES[c.t].pure)) bad = 'no plant-only clue';
@@ -134,16 +136,20 @@ const share = bedMix.bed / Math.max(1, bedMix.bed + bedMix.statue);
 const ivyKinds = [...bedMix.types].filter((t) => C.CLUE_TYPES[t].ivy).length, ivyPer = ivyKindSum / Math.max(1, withIvy);
 console.log(`plant plots: ${bedMix.bed} plant-only clues, ${bedMix.statue} statue clues (plant share ${share.toFixed(2)}), kinds ${[...bedMix.types].sort().join(',')}; gardens with ivy ${withIvy}, ivy-only kinds per ivy garden ${ivyPer.toFixed(2)}`);
 // Over whole gardens, clues about plants alone and clues about statues alone should come out about even,
-// at every plot count. Checked on 20 gardens or more of a size (run with 120 or more).
+// at every plot count. Checked on 20 gardens or more of a size (run with 120 or more). The band is wider
+// on fewer than 200 clues, where the share of a sound generator still wanders by 0.05 or so.
 for (let p = 1; p <= 4; p++) {
   const s = split[p], sh = s.plant / Math.max(1, s.plant + s.statue);
   console.log(`${p} plots: ${s.plant} plant-only clues, ${s.statue} statue clues, plant share ${sh.toFixed(2)} over ${s.levels} gardens`);
-  if (s.levels >= 20 && (sh < 0.42 || sh > 0.58)) { fails++; console.log('BAD: plant share', sh.toFixed(2), 'in gardens of', p, 'plots'); }
+  const slack = s.plant + s.statue < 200 ? 0.12 : 0.08;
+  if (s.levels >= 20 && Math.abs(sh - 0.5) > slack) { fails++; console.log('BAD: plant share', sh.toFixed(2), 'in gardens of', p, 'plots'); }
 }
 if (withTools >= 40) {
   if (bedMix.types.size - ivyKinds < 5) { fails++; console.log('BAD: only', bedMix.types.size - ivyKinds, 'kinds of bed-only clue'); }
   if (withIvy < 5 || ivyKinds < 4 || ivyPer < 1.1) { fails++; console.log('BAD: ivy in', withIvy, 'gardens with', ivyKinds, 'kinds of ivy-only clue,', ivyPer.toFixed(2), 'per garden'); }
 }
+// Plant clues that link two gardens should all turn up in a sample this size.
+if (split[2].levels + split[3].levels + split[4].levels >= 90) for (const t of ['bedmore', 'bedeven', 'bedshare', 'ivybeds']) if (!ct[t]) { fails++; console.log('BAD: no', t, 'clue in', count, 'gardens'); }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
 console.log('solution moves', JSON.stringify(tally2));

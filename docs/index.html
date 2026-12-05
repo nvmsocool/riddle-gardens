@@ -293,8 +293,8 @@
   const CLUE_TYPES = {
     adj: { pair: true }, diag: { pair: true }, col: { pair: true }, west: { pair: true, ordered: true },
     sees: { pair: true }, dist: { pair: true }, mirror: { pair: true },
-    row: { pair: true, cross: true }, north: { pair: true, cross: true, ordered: true },
-    samecolor: { pair: true, cross: true }, colx: { pair: true, cross: true, xonly: true },
+    row: { pair: true }, north: { pair: true, cross: true, ordered: true },
+    samecolor: { pair: true, cross: true },
     on: { single: true }, bare: { single: true }, wall: { single: true }, rock: { single: true },
     sight: { single: true }, range: { single: true },
     ownrow: { single: true, num: true }, owncol: { single: true, num: true },
@@ -307,6 +307,9 @@
     bedcount: { room: true, bed: true, pure: true }, bedrow: { room: true, bed: true, pure: true },
     bloom: { room: true, bed: true, pure: true }, bedkinds: { room: true, bed: true, pure: true },
     bedmatch: { room: true, bed: true, pure: true }, bedmore: { rooms: true, cross: true, bed: true, pure: true },
+    // Plant clues that link two gardens: blooms against blooms, bloom colours, and an ivy against another garden's blooms.
+    bedeven: { rooms: true, cross: true, bed: true, pure: true }, bedshare: { rooms: true, cross: true, bed: true, pure: true },
+    ivybeds: { rooms: true, cross: true, bed: true, pure: true },
     blended: { room: true, bed: true, pure: true }, sprouts: { room: true, bed: true, pure: true },
     bedhue: { room: true, bed: true, pure: true },
     onbed: { room: true, bed: true }, bednear: { single: true, bed: true }, bloomsee: { single: true, bed: true },
@@ -323,7 +326,7 @@
   const ROW_COUNTING = ['rowcount', 'colcount', 'ownrow', 'owncol'];
   // Plant clues that count rows or lines from a wall: the same limit, counted apart from the statue ones.
   const PLANT_ROW_COUNTING = ['bedrow', 'ivyrow', 'ivytip'];
-  const CROSS_TYPES = ['row', 'north', 'samecolor', 'morefl', 'colx', 'sumfl'];
+  const CROSS_TYPES = ['north', 'samecolor', 'morefl', 'sumfl'];
   const ORD = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
 
   // ---------- random ----------
@@ -592,7 +595,8 @@
     const W = L.W, col = pos[b.slot];
     return isBloom(col) && [b.c - W, b.c + 1, b.c + W, b.c - 1].some((q) => L.roomOf[q] === r && flowerAt(L, pos, q) === col);
   }
-  function bedKinds(L, pos, r) { return new Set(L.rooms[r].beds.map((b) => pos[b.slot]).filter(isBloom)).size; }
+  function bloomSet(L, pos, r) { return new Set(L.rooms[r].beds.map((b) => pos[b.slot]).filter(isBloom)); }
+  function bedKinds(L, pos, r) { return bloomSet(L, pos, r).size; }
   function ivyOf(L, slot) { return L.rooms[(slot - IVY_SLOT) >> 1].ivies[(slot - IVY_SLOT) & 1]; }
   function ivyTurns(v) { let k = 0; for (let i = 1; i < ivyLen(v); i++) if (((v >> (2 * i)) & 3) !== ((v >> (2 * i - 2)) & 3)) k++; return k; }
   const beside = (L, c, fn) => [c - L.W, c + 1, c + L.W, c - 1].some(fn);
@@ -607,6 +611,7 @@
       case 'ivyflower': return path.filter((q) => L.flower[q]).length === c.k;
       case 'ivyrock': return path.some((q) => beside(L, q, (n) => L.cells[n] === T.ROCK));
       case 'ivylonger': return ivyLen(v) > ivyLen(pos[c.iv2]);
+      case 'ivybeds': return Math.sign(ivyLen(v) - bloomCount(L, pos, c.r2)) === c.k;
       case 'ivybloom': return path.some((q) => beside(L, q, (n) => bloomAt(L, pos, n)));
     }
     return false;
@@ -614,6 +619,12 @@
   function evalBedClue(L, pos, c) {
     if (c.iv !== undefined) return evalIvyClue(L, pos, c);
     if (c.t === 'bedmore') return bloomCount(L, pos, c.r1) > bloomCount(L, pos, c.r2);
+    if (c.t === 'bedeven') return bloomCount(L, pos, c.r1) === bloomCount(L, pos, c.r2);
+    if (c.t === 'bedshare') {
+      // Both gardens must hold a bloom, so "no colour in both" is never true for want of flowers.
+      const a = bloomSet(L, pos, c.r1), b = bloomSet(L, pos, c.r2);
+      return a.size > 0 && b.size > 0 && [...a].some((v) => b.has(v)) === !!c.k;
+    }
     const W = L.W, room = L.rooms[c.room], vals = room.beds.map((b) => pos[b.slot]);
     switch (c.t) {
       case 'bedcount': return vals.filter((v) => v === c.col).length === c.k;
@@ -675,7 +686,6 @@
     const ax = pa % W, ay = (pa / W) | 0, bx = pb % W, by = (pb / W) | 0;
     const ra = c.a !== undefined ? L.rooms[L.statues[c.a].room] : null, rb = c.b !== undefined ? L.rooms[L.statues[c.b].room] : null;
     switch (c.t) {
-      case 'colx': return ax - ra.x0 === bx - rb.x0;
       case 'mirror': return (ax - ra.x0) + (bx - ra.x0) === ra.w - 1 && (ay - ra.y0) + (by - ra.y0) === ra.h - 1;
       case 'sight': return look(L, pos, c.a).seen === c.k;
       case 'range': return look(L, pos, c.a).open === c.k;
@@ -723,7 +733,6 @@
     const IV = c.iv !== undefined ? ivyOf(L, c.iv).name + ' ivy' : '';
     const many = (k, one, more) => (k === 0 ? 'No statue ' + one : 'Exactly ' + k + (k === 1 ? ' statue ' + one : ' statues ' + more));
     switch (c.t) {
-      case 'colx': return A + ' and ' + B + ' stand equally far from the west wall of their own gardens.';
       case 'mirror': return A + ' and ' + B + ' stand exactly opposite each other across the middle of their garden.';
       case 'sight': return A + (c.k === 0 ? ' has no other statue in view' : ' has exactly ' + c.k + (c.k === 1 ? ' other statue' : ' other statues') + ' in view') + ' along its row and its line, before anything blocks the way.';
       case 'range': return 'Looking north, east, south and west, ' + A + ' has exactly ' + c.k + (c.k === 1 ? ' empty tile' : ' empty tiles') + ' in view before a wall, rock' + (L.rooms[c.room].beds.length ? ', bloom' : '') + ' or statue blocks the way.';
@@ -742,6 +751,8 @@
       case 'bloomsee': return 'Looking north, east, south and west, ' + A + (c.k === 0 ? ' sees no bloom.' : ' sees exactly ' + c.k + (c.k === 1 ? ' bloom.' : ' blooms.'));
       case 'bedmatch': return (c.k === 0 ? 'No flowerbed in ' + G + ' grows' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' grows' : ' flowerbeds in ' + G + ' each grow')) +
         ' the same flower as a tile right beside it.';
+      case 'bedeven': return 'The ' + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden have the same number of flowerbeds in bloom.';
+      case 'bedshare': return (c.k ? 'Some flower colour blooms in a flowerbed of both the ' : 'Both have flowerbeds in bloom, but no flower colour blooms in both the ') + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden.';
       case 'bedmore': return 'More flowerbeds are in bloom in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
       case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed in ' + G + '.';
       case 'bednear': return 'A flowerbed right beside ' + A + ' ' + bedPhrase(c.col) + '.';
@@ -753,6 +764,7 @@
       case 'ivyflower': return c.k === 0 ? 'The ' + IV + ' covers no flowers.' : 'The ' + IV + ' covers exactly ' + c.k + (c.k === 1 ? ' tile' : ' tiles') + ' of flowers.';
       case 'ivyrock': return 'The ' + IV + ' grows right beside a rock.';
       case 'ivylonger': return 'The ' + IV + ' has grown longer than the ' + ivyOf(L, c.iv2).name + ' ivy.';
+      case 'ivybeds': return 'The ' + IV + ' has grown over ' + (c.k > 0 ? 'more tiles than' : c.k < 0 ? 'fewer tiles than' : 'exactly as many tiles as') + ' the ' + L.rooms[c.r2].name + ' Garden has flowerbeds in bloom.';
       case 'ivybloom': return 'The ' + IV + ' grows right beside a flowerbed in bloom.';
       case 'wrap': return 'The ' + IV + ' wraps ' + A + '.';
       case 'wrapcount': return c.k === 0 ? 'No statue in ' + G + ' is wrapped in ivy.' : 'Exactly ' + c.k + (c.k === 1 ? ' statue in ' + G + ' is' : ' statues in ' + G + ' are') + ' wrapped in ivy.';
@@ -767,7 +779,7 @@
       case 'sumfl': return 'The numbers of statues among flowers add up to more in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
       case 'adj': return A + ' stands right beside ' + B + ', side by side.';
       case 'diag': return A + ' and ' + B + ' touch corner to corner.';
-      case 'row': return c.cross ? A + ' and ' + B + ' stand equally far from the north wall of their own gardens.' : A + ' and ' + B + ' stand in the same west-to-east row.';
+      case 'row': return A + ' and ' + B + ' stand in the same west-to-east row.';
       case 'col': return A + ' and ' + B + ' stand in the same north-to-south line.';
       case 'north': return c.cross ? A + ' stands closer to its north wall than ' + B + ' does to its own.' : A + ' stands further north than ' + B + '.';
       case 'west': return A + ' stands further west than ' + B + '.';
@@ -1241,8 +1253,13 @@
         }
       } else if (def.rooms) {
         for (let r1 = 0; r1 < L.rooms.length; r1++) for (let r2 = 0; r2 < L.rooms.length; r2++) {
-          if (r1 === r2 || (t === 'bedmore' && !(L.rooms[r1].beds.length && L.rooms[r2].beds.length))) continue;
-          push({ t, r1, r2 });
+          if (r1 === r2) continue;
+          const beds1 = L.rooms[r1].beds.length, beds2 = L.rooms[r2].beds.length;
+          if (t === 'ivybeds') { if (beds2) for (const iv of L.rooms[r1].ivies) for (const k of [-1, 0, 1]) push({ t, r1, r2, iv: iv.slot, k }); continue; }
+          if (CLUE_TYPES[t].bed && !(beds1 && beds2)) continue;
+          // The two-way ones are written once, not once from each side.
+          if ((t === 'bedeven' || t === 'bedshare') && r1 > r2) continue;
+          if (t === 'bedshare') { push({ t, r1, r2, k: 1 }); push({ t, r1, r2, k: 0 }); } else push({ t, r1, r2 });
         }
       }
     }
@@ -1824,10 +1841,10 @@
       if (gadgets.some((g) => g.bed)) {
         // One kind that names exact bed states is always among them, or the beds could not be pinned down.
         const exact = R.pick(['bedcount', 'bedrow']);
-        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bednear', 'onbed', 'bloomsee');
+        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bedeven', 'bedshare', 'bednear', 'onbed', 'bloomsee');
         for (const t of ['on', 'count']) if (!lang.includes(t)) lang.push(t);
       }
-      if (gadgets.some((g) => g.ivy)) lang.push(...R.shuffle(IVY_PURE).slice(0, R.int(4, 5)), 'wrap', 'wrapcount', 'ivynear');
+      if (gadgets.some((g) => g.ivy)) lang.push(...R.shuffle(IVY_PURE).slice(0, R.int(4, 5)), 'wrap', 'wrapcount', 'ivynear', 'ivybeds');
     }
     // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
     const base = BASE_SIZE[nRooms];
@@ -1841,7 +1858,7 @@
   }
 
   const MECH_ADJ = { slide: 'Gliding', push: 'Heavy', leap: 'Hopping', carry: 'Light-fingered', twin: 'Twinned' };
-  const TYPE_NOUN = { row: 'Rows', north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', colx: 'Columns', sumfl: 'Sums', bedmore: 'Blooms' };
+  const TYPE_NOUN = { north: 'Compass', samecolor: 'Bouquets', morefl: 'Tally', sumfl: 'Sums', bedmore: 'Blooms', bedeven: 'Blooms', bedshare: 'Posies', ivybeds: 'Vines', ivylonger: 'Vines' };
 
   function tryBuild(seed, plots) {
     work = 0;
