@@ -1305,6 +1305,34 @@
     return gates;
   }
 
+  // Small clumps of hedge that stand free in the corridors, touching neither the outer hedge, a plot nor any other
+  // hedge, wall nothing off: the gardener just walks round them. Most are cleared away, which leaves open
+  // courtyards. A clump stays if the corridors round it belong to two zones or hold a gate, so that no
+  // gate can be walked round. Changes L.cells; returns the tiles cleared.
+  function openCourts(R, L, gates) {
+    const W = L.W, H = L.H, N = W * H, seen = new Uint8Array(N), out = [];
+    const AROUND = [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1];
+    for (let c0 = 0; c0 < N; c0++) {
+      if (L.cells[c0] !== T.HEDGE || seen[c0]) continue;
+      const clump = [c0], zones = new Set();
+      let free = true;
+      seen[c0] = 1;
+      for (let i = 0; i < clump.length; i++) {
+        const c = clump[i], x = c % W, y = (c / W) | 0;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) { free = false; continue; }
+        for (const d of AROUND) {
+          const q = c + d, t = L.cells[q];
+          if (t === T.HEDGE) { if (!seen[q]) { seen[q] = 1; clump.push(q); } }
+          else if (t !== T.PATH || gates.includes(q)) free = false;
+          else if (L.zone[q] >= 0) zones.add(L.zone[q]);
+        }
+      }
+      if (!free || clump.length > 5 || zones.size > 1 || R.r() > 0.55) continue;
+      for (const c of clump) { L.cells[c] = T.PATH; out.push(c); }
+    }
+    return out;
+  }
+
   // The corridor tile that takes the most gate-work to reach (lever pulls plus gates unlocked),
   // and among those the one with the longest walk from the start. The shears lie there.
   function hardestCell(L) {
@@ -1444,6 +1472,7 @@
       L.cells.set(cells0);
       const zoneGates = zoneMaze(R, L);
       if (!zoneGates) continue;
+      L.courts = openCourts(R, L, zoneGates);
       const nodes = [], posts = [];
       for (let c = 0; c < N; c++) {
         const t = L.cells[c];

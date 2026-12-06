@@ -11,6 +11,7 @@ const split = [0, 1, 2, 3, 4].map(() => ({ plant: 0, statue: 0, levels: 0 }));
 // Kinds of clue that are either true of an arrangement or not (no number to fill in), and so are often not true.
 const YESNO = ['adj', 'diag', 'row', 'col', 'sees', 'mirror', 'bare', 'wall', 'rock', 'spread', 'apart', 'group', 'ivyrock', 'wrap', 'ivynear'];
 const yesno = { spoken: 0, held: 0 };
+let courtTiles = 0;
 const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
 // Clues in plots with flowerbeds: about the beds alone, or about statues (clues about both are left out).
 const bedMix = { bed: 0, statue: 0, types: new Set() };
@@ -109,6 +110,10 @@ for (let n = 1; n <= count; n++) {
       if (d.pure) { bedMix.bed++; bedMix.types.add(c.t); } else if (!d.bed) bedMix.statue++;
     }
   }
+  // Courtyards: hedge clumps cleared from the corridors. Each tile is open ground with nothing standing on it.
+  if (!bad && !L.courts) bad = 'no list of courtyard tiles';
+  if (!bad && L.courts.some((c) => L.cells[c] !== C.T.PATH || L.gateAt[c] || L.fixtureAt[c])) bad = 'courtyard tile is not open ground';
+  if (L.courts) courtTiles += L.courts.length;
   if (!bad && !C.navSolve(L).ok) bad = 'maze cannot be opened';
   if (!bad && !C.oneSlotSolve(L)) bad = 'gates cannot be opened one key at a time';
   if (!bad && !(L.shearsCell >= 0 && L.cells[L.shearsCell] === C.T.PATH)) bad = 'no place for the shears';
@@ -174,6 +179,8 @@ if (count >= 90 && !ct.bloomsee) { fails++; console.log('BAD: no bloomsee clue i
   console.log('yes-or-no kinds true in the answer:', yesno.held, 'of', yesno.spoken, '(' + sh.toFixed(2) + ')');
   if (count >= 90 && !process.env.PLOTS && sh < 0.7) { fails++; console.log('BAD: only', sh.toFixed(2), 'of the yes-or-no kinds a garden speaks hold in its answer'); }
 }
+console.log('courtyard tiles per garden', (courtTiles / count).toFixed(1));
+if (count >= 20 && courtTiles < count * 5) { fails++; console.log('BAD: only', courtTiles, 'courtyard tiles in', count, 'gardens'); }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
 console.log('solution moves', JSON.stringify(tally2));

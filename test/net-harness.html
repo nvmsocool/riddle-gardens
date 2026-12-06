@@ -197,6 +197,29 @@ const TESTS = {
     log('  ' + Math.round(tris) + ' triangles a frame, ' + info.render.calls / 2 + ' draw calls');
     if (tris > 120000) throw new Error('a frame draws ' + Math.round(tris) + ' triangles');
   },
+  // A turn pressed a little early or a little late still goes through the opening.
+  async corners() {
+    const h = await open('net-test.html#garden-4242-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h), L = r.level, T = h.contentWindow.Core.T, W = L.W, w = h.contentWindow;
+    const path = (c) => L.cells[c] === T.PATH && !L.gateAt[c], hedge = (c) => L.cells[c] === T.HEDGE;
+    // A corridor running north-south with an opening to the east at tile c; side is the tile the gardener
+    // stands on, north (-W) or south (+W) of the opening, with hedge to its east.
+    const turn = async (side, name) => {
+      const c = L.cells.findIndex((_, q) => path(q) && path(q + 1) && path(q + 2) && path(q + side) && hedge(q + side + 1));
+      if (c < 0) throw new Error('no corner to try in this garden: pick another seed for the test');
+      const x = c % W, z = Math.floor(c / W);
+      r.pl.x = x; r.pl.z = z + Math.sign(side) * 0.65;
+      w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd' }));
+      await wait(900);
+      w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'd' }));
+      if (r.pl.x < x + 0.8) throw new Error('turning east ' + name + ' got the gardener only ' + (r.pl.x - x).toFixed(2) + ' tiles');
+      log('  turned east ' + name + ': ' + (r.pl.x - x).toFixed(2) + ' tiles on');
+    };
+    await turn(W, 'too early');
+    await turn(-W, 'too late');
+  },
   // On a device that cannot keep up, the game draws fewer pixels until it can.
   async slowDevice() {
     const h = await open('net-test.html#garden-4242-2');

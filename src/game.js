@@ -35,7 +35,7 @@
   const WALL_H = 0.5, PR = 0.27;
   // Set per garden by its theme (see "theme" below).
   let spinMesh = new Map();
-  let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), toyKind = 0;
+  let hedgeH = 0.44, th = null, themeTex = {}, tickers = [], lowCell = new Set(), courtAt = new Set(), toyKind = 0;
   // Things a gardener can hold, one at a time: every key, every tool, and the garden's toy.
   let items = [], itemMesh = [];
   const KEY_HEX = [0xd94f4f, 0x4f7fd9, 0x48a868], KEY_CSS = ['#d94f4f', '#4f7fd9', '#48a868'];
@@ -1862,7 +1862,7 @@
     scene.add(world);
     batches = new Map();
     statueMesh = []; fixtureMesh = []; pillarMesh = []; leverMesh = []; gateMesh = []; itemMesh = []; bedMesh = []; ivyMesh = []; anims.length = 0;
-    tickers = []; lowCell = new Set(); spinMesh = new Map();
+    tickers = []; lowCell = new Set(); spinMesh = new Map(); courtAt = new Set(L.courts || []);
     const R = C.makeRng(L.seed ^ 0x51ed), f = (a, b) => a + R.r() * (b - a);
     const plan = planMarvels(C.makeRng(C.mix(L.seed, 0x3a7e1, 2)));
     const W = L.W, H = L.H, shadows = [];
@@ -1934,7 +1934,14 @@
           pillarMesh.push({ m, c });
         }
       } else if (t === T.PATH || t === T.DOOR) {
-        if (!(plan.river && plan.river.bridges.has(c))) sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
+        if (!(plan.river && plan.river.bridges.has(c))) {
+          sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
+          // A courtyard, where a hedge was cleared away: a few small blossoms underfoot.
+          if (courtAt.has(c)) {
+            const CR = C.makeRng(C.mix(L.seed, c, 91));
+            for (let i = CR.int(2, 4); i > 0; i--) sball(0.06, th.acc[CR.int(0, 2)], x + (CR.r() - 0.5) * 0.8, 0.02, y + (CR.r() - 0.5) * 0.8, 0.6);
+          }
+        }
       } else if (t === T.MARVEL) {
         sbox(1, 0.2, 1, th.room[0][(x + y) % 2], x, -0.1, y, 'grass');
       } else if (t === T.HEDGE && lowCell.has(c)) {
@@ -2023,6 +2030,27 @@
       SMALL[m.kind](g, MR, (a, b) => a + MR.r() * (b - a));
       shadows.push({ x: cellX(m.c), z: cellY(m.c), r: 0.75, a: 0.25 });
       world.add(g);
+    }
+    // Butterflies over the courtyards: a pair to a courtyard, a few courtyards to a garden. They fly at head
+    // height and block nobody.
+    {
+      const BR = C.makeRng(C.mix(L.seed, 0xB077E, 5)), homes = [];
+      for (const c of BR.shuffle(L.courts || [])) {
+        if (homes.length >= 6) break;
+        if (homes.some((h) => Math.abs(cellX(h) - cellX(c)) + Math.abs(cellY(h) - cellY(c)) < 5)) continue;
+        homes.push(c);
+      }
+      for (const c of homes) {
+        const flies = [0, 1].map(() => { const b = sprite('🦋', 0.44); b.userData = { ph: BR.r() * 6.3, rate: 900 + BR.r() * 500, wide: 0.5 + BR.r() * 0.5 }; world.add(b); return b; });
+        const hx = cellX(c), hz = cellY(c);
+        tickers.push((now) => {
+          for (const b of flies) {
+            const u = b.userData, a = now / u.rate + u.ph;
+            b.position.set(hx + Math.cos(a) * u.wide + Math.sin(a * 2.3) * 0.2, 0.55 + Math.sin(a * 3.1) * 0.18, hz + Math.sin(a * 1.3) * u.wide);
+            b.scale.x = 0.44 * (0.3 + 0.7 * Math.abs(Math.sin(now / 70 + u.ph)));
+          }
+        });
+      }
     }
     buildDrift();
     aoLayer(shadows);
@@ -3689,6 +3717,31 @@
     }
   }
 
+  // Turning into an opening a little early or a little late would stop the gardener dead against the corner
+  // of the hedge. When a push straight along one axis gets nowhere and there is an opening that way within
+  // TURN_REACH tiles up or down the other axis, the gardener is walked along to it and so makes the turn.
+  const TURN_REACH = 0.7;
+  let turnHelp = null;
+  function roundCorner(vx, vy, from) {
+    const ax = Math.abs(vx), ay = Math.abs(vy), alongX = ax > 2 * ay;
+    if (!alongX && !(ay > 2 * ax)) return;
+    const dir = Math.sign(alongX ? vx : vy), want = (alongX ? ax : ay) * from.step;
+    const got = ((alongX ? pl.x - from.x : pl.z - from.z)) * dir;
+    if (got > want * 0.3) return;
+    const along = Math.round(alongX ? pl.x : pl.z), across = alongX ? pl.z : pl.x;
+    const open = (a, b) => (alongX ? !solid(a, b) : !solid(b, a));
+    let best = 0;
+    for (const lane of [Math.floor(across), Math.ceil(across)]) {
+      const d = lane - across;
+      if (Math.abs(d) < 0.01 || Math.abs(d) > TURN_REACH || (best && Math.abs(d) >= Math.abs(best))) continue;
+      if (open(along, lane) && open(along + dir, lane)) best = d;
+    }
+    if (!best) return;
+    const move = Math.sign(best) * Math.min(Math.abs(best), want);
+    if (alongX) pl.z += move; else pl.x += move;
+    resolve();
+  }
+
   // ---------- camera ----------
   let camX = 0, camZ = 0, camDist = 16, camAhead = 0.4;
   function resize() {
@@ -3744,6 +3797,7 @@
     if (vx || vy) {
       if (!$('hint').hidden) $('hint').hidden = true;
       const speed = pl.slow > 0 ? 1.2 : 3.5;
+      turnHelp = { x: pl.x, z: pl.z, step: speed * dt };
       pl.x += vx * speed * dt; pl.z += vy * speed * dt;
       const ax = Math.abs(vx), ay = Math.abs(vy);
       const horiz = pl.face === 1 || pl.face === 3;
@@ -3773,6 +3827,7 @@
     net.others.forEach(bump);
     bots.forEach(bump);
     resolve(); resolve();
+    if (turnHelp) { roundCorner(vx, vy, turnHelp); turnHelp = null; }
     if (!frozen && !won) watchSigns(dt, !!(vx || vy));
     paint(playerMesh, myColor());
     playerMesh.position.set(pl.x, 0, pl.z);
