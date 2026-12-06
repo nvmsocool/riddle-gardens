@@ -1379,11 +1379,13 @@
       chosen.push(c); usedTypes.add(c.t);
     }
     if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
-    // Drop what is not needed, trying first the kind of clue the garden holds too many of.
+    // Drop what is not needed, trying first the kind of clue the garden holds too many of,
+    // and among those a clue whose kind is said more than once.
     const order = R.shuffle(chosen), tried = new Set();
     for (;;) {
-      const bal = balance();
-      const c = order.slice().sort((a, b) => kindOf(b.t) * Math.sign(bal) - kindOf(a.t) * Math.sign(bal)).find((x) => !tried.has(x));
+      const bal = balance(), said = {};
+      for (const x of chosen) said[x.t] = (said[x.t] || 0) + 1;
+      const c = order.slice().sort((a, b) => kindOf(b.t) * Math.sign(bal) - kindOf(a.t) * Math.sign(bal) || (said[b.t] || 0) - (said[a.t] || 0)).find((x) => !tried.has(x));
       if (!c) break;
       tried.add(c);
       const rest = chosen.filter((x) => x !== c);
@@ -1846,7 +1848,7 @@
     }
     const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
     const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
-    const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
+    const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(7, 8)));
     {
       // Each garden with beds speaks 4 or 5 of the bed-only clue kinds, so bed puzzles differ too; ivy likewise.
       if (gadgets.some((g) => g.bed)) {
@@ -1883,7 +1885,7 @@
     const R = makeRng(seed), plan = levelPlan(R, makeRng(mix(seed, 0x700150, 7)), plots);
     const L = buildWorld(R, plan);
     if (!L) return null;
-    L.numbers = plan.numbers; L.oracle = plan.oracle; L.toolCols = plan.tools;
+    L.numbers = plan.numbers; L.oracle = plan.oracle; L.toolCols = plan.tools; L.lang = plan.lang;
     const RD = [];
     for (let r = 0; r < plan.nRooms; r++) {
       let ok = false;
@@ -1918,11 +1920,26 @@
       }
       if (!ok) return null;
     }
+    // Many kinds of clue are true in few arrangements (two statues corner to corner, all of them apart), so an
+    // answer picked blindly seldom lets them be said. Each plot's answer is picked leaning towards the arrangements
+    // in which more such kinds hold. A kind counts for more the fewer of the plot's arrangements it holds in, and
+    // for nothing where it holds in all of them (a count is always true of some number).
+    for (let r = 0; r < plan.nRooms; r++) {
+      const some = R.shuffle(RD[r].pool).slice(0, 120), pos = startPos(L), S = L.rooms[r].slots;
+      const held = some.map((a) => {
+        S.forEach((s, j) => { pos[s] = a.arr[j]; });
+        return new Set(allTrueClues(L, pos, plan.lang).filter((c) => !c.cross && c.room === r).map((c) => c.t));
+      });
+      const share = {};
+      for (const set of held) for (const t of set) share[t] = (share[t] || 0) + 1 / some.length;
+      RD[r].some = some;
+      RD[r].lean = held.map((set) => { let v = 0; for (const t of set) v += 1 - share[t]; return Math.pow(0.25 + v, 8); });
+    }
     for (let attempt = 0; attempt < 8; attempt++) {
       const target = startPos(L), picks = [];
       let depth = 0;
       for (let r = 0; r < plan.nRooms; r++) {
-        const a = R.pick(RD[r].pool);
+        const a = R.weighted(RD[r].some, RD[r].lean);
         picks.push(a); depth += a.dD;
         L.rooms[r].slots.forEach((s, j) => { target[s] = a.arr[j]; });
       }
@@ -1971,7 +1988,7 @@
   const Core = {
     T, MECH, GADGET, FLOWERS, COLOUR_NAMES, SPROUT, isBloom, bloomAt, wrapper, ivyPath, ivyLen, ANIMALS, CLUE_TYPES, ROW_COUNTING, PLANT_ROW_COUNTING, KEY_NAMES, LEVER_NAMES, TOOL_NAMES, flowerAt, startPos,
     makeRng, occupant, raised, statueFree, act, leverJammed, gateOpen, dirStep,
-    evalClue, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
+    evalClue, allTrueClues, clueText, statueLabel, solveRoom, navSolve, oneSlotSolve, generate, tryBuild, mix,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

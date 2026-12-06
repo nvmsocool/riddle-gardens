@@ -8,6 +8,9 @@ const count = Number(process.argv[2] || 40);
 let worst = 0, total = 0, fails = 0, withTools = 0, withIvy = 0, ivyKindSum = 0;
 // Clues over whole gardens, by plot count: about plants alone, or about statues alone (clues about both are left out).
 const split = [0, 1, 2, 3, 4].map(() => ({ plant: 0, statue: 0, levels: 0 }));
+// Kinds of clue that are either true of an arrangement or not (no number to fill in), and so are often not true.
+const YESNO = ['adj', 'diag', 'row', 'col', 'sees', 'mirror', 'bare', 'wall', 'rock', 'spread', 'apart', 'group', 'ivyrock', 'wrap', 'ivynear'];
+const yesno = { spoken: 0, held: 0 };
 const tally = {}, tally2 = {}, gad = {}, ct = {}, marvelTally = {};
 // Clues in plots with flowerbeds: about the beds alone, or about statues (clues about both are left out).
 const bedMix = { bed: 0, statue: 0, types: new Set() };
@@ -85,6 +88,11 @@ for (let n = 1; n <= count; n++) {
   if (!bad && !L.clues.some((c) => C.CLUE_TYPES[c.t].pure)) bad = 'no plant-only clue';
   for (const c of L.clues) { const d = C.CLUE_TYPES[c.t]; if (d.pure) split[plots].plant++; else if (!d.bed) split[plots].statue++; }
   split[plots].levels++;
+  // Of the yes-or-no kinds this garden speaks, how many hold somewhere in its answer?
+  {
+    const held = new Set(C.allTrueClues(L, L.target, L.lang).filter((c) => !c.cross).map((c) => c.t));
+    for (const t of YESNO) if (L.lang.includes(t)) { yesno.spoken++; if (held.has(t)) yesno.held++; }
+  }
   if (!bad && L.toolCols.length) {
     withTools++;
     const beds = L.rooms.flatMap((rm) => rm.beds), ivies = L.rooms.flatMap((rm) => rm.ivies);
@@ -157,6 +165,14 @@ if (count >= 90 && !ct.bloomsee) { fails++; console.log('BAD: no bloomsee clue i
   const v = Object.values(ct), all = v.reduce((a, b) => a + b, 0);
   let g = 0; for (const a of v) for (const b of v) g += Math.abs(a - b);
   console.log('clue kinds', v.length, 'unevenness', (g / (2 * v.length * all)).toFixed(3));
+}
+// Each plot's answer is picked leaning towards arrangements in which the seldom-true kinds hold, so most of the
+// yes-or-no kinds a garden speaks should hold in its answer (about 0.75 over 120 gardens; about 0.64 when answers are picked blindly).
+// Checked on mixed runs only: a garden of one plot gives a kind one place to hold, not up to four.
+{
+  const sh = yesno.held / Math.max(1, yesno.spoken);
+  console.log('yes-or-no kinds true in the answer:', yesno.held, 'of', yesno.spoken, '(' + sh.toFixed(2) + ')');
+  if (count >= 90 && !process.env.PLOTS && sh < 0.7) { fails++; console.log('BAD: only', sh.toFixed(2), 'of the yes-or-no kinds a garden speaks hold in its answer'); }
 }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);
