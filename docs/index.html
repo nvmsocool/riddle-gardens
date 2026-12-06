@@ -323,29 +323,6 @@
   const IVY_PURE = ['ivylen', 'ivyturn', 'ivyrow', 'ivyrock', 'ivylonger', 'ivybloom', 'ivytip', 'ivystart', 'ivyflower'];
   const BED_PURE = ['bedcount', 'bedrow', 'bloom', 'bedkinds', 'bedmatch', 'blended', 'sprouts', 'bedhue'];
   // Statue clues that count rows or lines from a wall; a level holds at most one per two plots.
-  // How often each kind of clue was said in 300 gardens drawn without these weights (kinds that never came up
-  // are left out). Some kinds are true in nearly every garden and others seldom, so left alone the commonest was
-  // said 60 times as often as the rarest. Each kind is drawn in inverse measure: PREVALENCE_POWER 1 would cancel the
-  // measured lead outright, 0 leaves the draw as it was.
-  const PREVALENCE = {
-    bedcount: 238, bedrow: 160, north: 150, bednear: 129, range: 120, dist: 85, ivyturn: 83, bloomsee: 71, sprouts: 68, samecolor: 65,
-    ivyflower: 60, colcount: 57, bloom: 57, ivystart: 56, bedeven: 48, bedmatch: 46, on: 45, near8: 45, ivytip: 43, morefl: 42,
-    ivynear: 42, bedkinds: 40, blended: 40, rowcount: 39, bedshare: 39, bedhue: 37, count: 36, bedmore: 35, ivylen: 35, onbed: 34,
-    west: 32, ivyrow: 32, sumfl: 29, sight: 24, rock: 23, sees: 21, row: 21, col: 20, wrapcount: 20, adj: 17,
-    diag: 17, apart: 16, bare: 15, ivybeds: 15, wrap: 15, mirror: 12, wall: 12, spread: 12, wallsum: 12, group: 10,
-    flsum: 10, ivylonger: 10, owncol: 9, ownrow: 7, tallnorth: 7, ivyrock: 7, tallwest: 4,
-  };
-  const PREVALENCE_POWER = 1;
-  const KIND_WEIGHT = {};
-  {
-    const ks = Object.keys(PREVALENCE);
-    let sum = 0; for (const k of ks) sum += PREVALENCE[k];
-    for (const k of ks) KIND_WEIGHT[k] = Math.pow(sum / ks.length / PREVALENCE[k], PREVALENCE_POWER);
-  }
-  // A shuffle in which the seldom-said kinds tend to come first, so they get into more gardens' languages.
-  // Gentler than the draw (square root of the weight): a language made mostly of kinds that are seldom true
-  // leaves too little to say, and gardens then take several times as long to make.
-  const rareFirst = (R, kinds) => kinds.map((t) => [t, Math.pow(R.r(), 1 / Math.sqrt(KIND_WEIGHT[t] || 1))]).sort((a, b) => b[1] - a[1]).map((x) => x[0]);
   const ROW_COUNTING = ['rowcount', 'colcount', 'ownrow', 'owncol'];
   // Plant clues that count rows or lines from a wall: the same limit, counted apart from the statue ones.
   const PLANT_ROW_COUNTING = ['bedrow', 'ivyrow', 'ivytip'];
@@ -1326,7 +1303,7 @@
     const n = L.rooms.length, cands = allTrueClues(L, target, lang);
     const chosen = [], usedTypes = new Set(), pos = target.slice();
     // Favour clue types this garden has not used yet, so one kind of sign does not take over.
-    const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return (KIND_WEIGHT[t] || 1) * 3 / ((1 + k) * (1 + k) * (1 + k)); };
+    const tw = (t) => { let k = 0; for (const c of chosen) if (c.t === t) k++; return 3 / ((1 + k) * (1 + k) * (1 + k)); };
     // Statue clues that count rows or lines from a wall tire quickly: one per two plots at most.
     const rowCap = Math.ceil(n / 2), capped = (c) => [ROW_COUNTING, PLANT_ROW_COUNTING].some((set) => set.includes(c.t) && chosen.filter((x) => set.includes(x.t)).length >= rowCap);
     // Lean towards as many clues about the plants alone as about the statues, counted over the whole garden:
@@ -1402,12 +1379,11 @@
       chosen.push(c); usedTypes.add(c.t);
     }
     if (countSolutions(L, RD, chosen, target, 2).count !== 1) return null;
-    // Drop what is not needed, trying first the kind of clue the garden holds too many of,
-    // and among those the kinds said most often across gardens.
+    // Drop what is not needed, trying first the kind of clue the garden holds too many of.
     const order = R.shuffle(chosen), tried = new Set();
     for (;;) {
       const bal = balance();
-      const c = order.slice().sort((a, b) => kindOf(b.t) * Math.sign(bal) - kindOf(a.t) * Math.sign(bal) || (PREVALENCE[b.t] || 0) - (PREVALENCE[a.t] || 0)).find((x) => !tried.has(x));
+      const c = order.slice().sort((a, b) => kindOf(b.t) * Math.sign(bal) - kindOf(a.t) * Math.sign(bal)).find((x) => !tried.has(x));
       if (!c) break;
       tried.add(c);
       const rest = chosen.filter((x) => x !== c);
@@ -1869,20 +1845,20 @@
       rm.w = size[0]; rm.h = size[1];
     }
     const ok = (t) => (numbers || !CLUE_TYPES[t].num) && !CLUE_TYPES[t].bed;
-    const local = rareFirst(R, Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
-    const lang = rareFirst(R, CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(7, 8)));
+    const local = R.shuffle(Object.keys(CLUE_TYPES).filter((t) => !CROSS_TYPES.includes(t) && ok(t)));
+    const lang = R.shuffle(CROSS_TYPES.filter(ok)).slice(0, 2).concat(local.slice(0, R.int(5, 6)));
     {
       // Each garden with beds speaks 4 or 5 of the bed-only clue kinds, so bed puzzles differ too; ivy likewise.
       if (gadgets.some((g) => g.bed)) {
         // One kind that names exact bed states is always among them, or the beds could not be pinned down.
         const exact = R.pick(['bedcount', 'bedrow']);
-        lang.push(exact, ...rareFirst(R, BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bedeven', 'bedshare', ...rareFirst(R, ['bednear', 'onbed', 'bloomsee']).slice(0, 2));
+        lang.push(exact, ...R.shuffle(BED_PURE.filter((t) => t !== exact)).slice(0, R.int(3, 4)), 'bedmore', 'bedeven', 'bedshare', ...R.shuffle(['bednear', 'onbed', 'bloomsee']).slice(0, 2));
       }
       if (gadgets.some((g) => g.ivy)) {
         // No plot holds both ivy and flowerbeds, and one ivy at most, so some ivy kinds have nothing to say here.
         const ivyPlots = gadgets.filter((g) => g.ivy).length;
         const can = IVY_PURE.filter((t) => t !== 'ivybloom' && (t !== 'ivylonger' || ivyPlots > 1));
-        lang.push(...rareFirst(R, can).slice(0, R.int(4, 5)), ...rareFirst(R, ['wrap', 'wrapcount', 'ivynear']).slice(0, 2), 'ivybeds');
+        lang.push(...R.shuffle(can).slice(0, R.int(4, 5)), ...R.shuffle(['wrap', 'wrapcount', 'ivynear']).slice(0, 2), 'ivybeds');
       }
     }
     // Map: from the base size up to double, each way, in odd numbers. Big plots push the minimum up.
