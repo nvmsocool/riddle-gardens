@@ -152,11 +152,14 @@ if (withTools >= 40) {
 if (split[2].levels + split[3].levels + split[4].levels >= 90) for (const t of ['bedmore', 'bedeven', 'bedshare', 'ivybeds']) if (!ct[t]) { fails++; console.log('BAD: no', t, 'clue in', count, 'gardens'); }
 // A statue's view of the blooms is a clue too (it once never came up, for want of a rule to check it by).
 if (count >= 90 && !ct.bloomsee) { fails++; console.log('BAD: no bloomsee clue in', count, 'gardens'); }
-// How unevenly the kinds are said (Gini: 0 all alike, 1 one kind only). Printed to watch, not checked.
+// How unevenly the kinds are said (Gini: 0 all alike, 1 one kind only). Kinds that are seldom true are drawn
+// more eagerly to even this out: without that it stands near 0.44 over 120 mixed gardens, with it near 0.36.
 {
   const v = Object.values(ct), all = v.reduce((a, b) => a + b, 0);
   let g = 0; for (const a of v) for (const b of v) g += Math.abs(a - b);
-  console.log('clue kinds', v.length, 'unevenness', (g / (2 * v.length * all)).toFixed(3));
+  const gini = g / (2 * v.length * all);
+  console.log('clue kinds', v.length, 'unevenness', gini.toFixed(3));
+  if (count >= 120 && !process.env.PLOTS && gini > 0.41) { fails++; console.log('BAD: clue kinds said too unevenly:', gini.toFixed(3)); }
 }
 const distinct = Object.keys(tally).length;
 console.log(`\n${count} levels, ${fails} failures, ${distinct} distinct types`);

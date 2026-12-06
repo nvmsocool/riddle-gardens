@@ -137,10 +137,12 @@ const TESTS = {
   },
   // Soil in a plot dirties the feet; dirty feet print the paths and doorways, never a plot; a pond washes them.
   async footprints() {
-    const h = await open('net-test.html#garden-1212-2');
+    // A garden with a pond: when the generator changes, this seed may need changing for one that still has one.
+    const h = await open('net-test.html#garden-1216-2');
     await until(() => ready(h), 30000, 'the garden');
     calm(h);
     const r = rg(h), L = r.level, T = h.contentWindow.Core.T, W = L.W;
+    if (!L.pond.some((v) => v)) throw new Error('this garden has no pond to wash in: pick another seed for the test');
     const at = (c) => [c % W, Math.floor(c / W)];
     const near = (c) => [c - W, c + 1, c + W, c - 1];
     const soil = (c) => L.cells[c] === T.FLOOR && L.roomOf[c] >= 0 && !L.pond[c];
