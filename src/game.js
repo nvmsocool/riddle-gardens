@@ -62,10 +62,15 @@
   let target = null;
   const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const postMat = new THREE.ShaderMaterial({
-    uniforms: { tDiffuse: { value: null }, focus: { value: 0.5 }, px: { value: new THREE.Vector2() }, maxR: { value: 8 } },
+    uniforms: {
+      tDiffuse: { value: null }, focus: { value: 0.5 }, px: { value: new THREE.Vector2() }, maxR: { value: 8 },
+      // The garden's mood: a tint, how rich the colours are, a haze that thickens up the screen, dark corners.
+      tint: { value: new THREE.Vector3(1, 1, 1) }, sat: { value: 1.14 }, haze: { value: 0 }, hazeCol: { value: new THREE.Vector3(1, 1, 1) }, vig: { value: 0 },
+    },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: [
       'uniform sampler2D tDiffuse; uniform float focus; uniform vec2 px; uniform float maxR; varying vec2 vUv;',
+      'uniform vec3 tint; uniform float sat; uniform float haze; uniform vec3 hazeCol; uniform float vig;',
       'void main(){',
       '  float r = smoothstep(0.13, 0.5, abs(vUv.y - focus)) * maxR;',
       // In the sharp band there is nothing to blur, so the 18 extra reads are skipped there.
@@ -79,7 +84,10 @@
       '    c = acc / w;',
       '  }',
       '  float l = dot(c, vec3(0.299, 0.587, 0.114));',
-      '  gl_FragColor = vec4(mix(vec3(l), c, 1.14), 1.0);',
+      '  c = mix(vec3(l), c, sat) * tint;',
+      '  c = mix(c, hazeCol, haze * (0.3 + 0.7 * smoothstep(0.15, 1.0, vUv.y)));',
+      '  c *= 1.0 - vig * smoothstep(0.35, 0.95, length(vUv - 0.5) * 1.25);',
+      '  gl_FragColor = vec4(c, 1.0);',
       '}'].join('\n'),
     depthTest: false, depthWrite: false,
   });
@@ -98,7 +106,8 @@
   // leans together and gusts roll across it downwind. opts.sway is how far a plant bends per unit
   // of height; opts.water makes a textured surface ripple. opts.flow = [x, z] makes the water run that
   // way instead: streaks slide downstream, with broken foam along both banks.
-  const wind = { time: { value: 0 }, dir: { value: new THREE.Vector2(1, 0) } };
+  // wind.near is where the gardener stands: plants within a step lean away, as if brushed aside.
+  const wind = { time: { value: 0 }, dir: { value: new THREE.Vector2(1, 0) }, near: { value: new THREE.Vector2(-99, -99) } };
   function mat(color, opts) {
     const key = color + JSON.stringify(opts || {});
     if (matCache[key]) return matCache[key];
@@ -109,8 +118,8 @@
     const m = new THREE.MeshToonMaterial(o);
     if (sway || water) {
       m.onBeforeCompile = (sh) => {
-        sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir;
-        if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, mass));
+        sh.uniforms.uTime = wind.time; sh.uniforms.uWind = wind.dir; sh.uniforms.uNear = wind.near;
+        if (sway) sh.vertexShader = 'uniform float uTime; uniform vec2 uWind; uniform vec2 uNear;\n' + sh.vertexShader.replace('#include <project_vertex>', swayChunk(sway, mass));
         if (water && flow) {
           // The top of a box maps u along x and v against z. Along the flow the texture keeps its
           // scale, so it joins up from tile to tile; across it, it is squeezed into long streaks.
@@ -166,6 +175,8 @@
       'float rgGust = 0.5 + 0.5 * sin( uTime * 0.45 - rgAlong * 0.22 );',
       'float rgBend = sin( rgP ) * 0.55 + sin( rgP * 2.3 + ' + (mass ? '0.0' : 'rgA.x * 0.7 + rgA.z * 0.5') + ' ) * 0.35 + 0.6;',
       'rgW.xz += uWind * rgBend * ( 0.35 + rgGust ) * ' + sway.toFixed(4) + ' * rgH;',
+      // Brushed aside by the gardener. Not the hedge mass: it is one mesh and too stiff to part.
+      mass ? '' : 'vec2 rgAway = rgA.xz - uNear; float rgD = length( rgAway ); rgW.xz += rgAway / max( rgD, 0.05 ) * ( 1.0 - smoothstep( 0.15, 0.85, rgD ) ) * 0.3 * min( rgH, 0.7 );',
       'vec4 mvPosition = viewMatrix * rgW;',
       'gl_Position = projectionMatrix * mvPosition;'].join('\n');
   }
@@ -1119,32 +1130,57 @@
   const hsl = (h, s, l) => new THREE.Color().setHSL((((h % 360) + 360) % 360) / 360, clamp(s, 0, 1), clamp(l, 0, 1)).getHex();
   const shade = (hex, k) => { const c = new THREE.Color(hex); return new THREE.Color(clamp(c.r * k, 0, 1), clamp(c.g * k, 0, 1), clamp(c.b * k, 0, 1)).getHex(); };
   const cssHex = (hex) => '#' + ('00000' + hex.toString(16)).slice(-6);
+  // Palettes are chosen by hand, a few colours that sit well together, and each garden shifts its own a little.
+  // Each colour is [hue, saturation, lightness]; acc are the three accent colours of blossoms and trim.
+  const PALETTES = [
+    { name: 'English', grass: [105, 0.38, 0.62], hedge: [140, 0.42, 0.3], leaf: [122, 0.42, 0.42], path: [40, 0.3, 0.8], wall: [30, 0.1, 0.72], acc: [[350, 0.62, 0.62], [45, 0.8, 0.6], [265, 0.45, 0.66]], water: [200, 0.5, 0.65] },
+    { name: 'Provence', grass: [85, 0.32, 0.64], hedge: [150, 0.3, 0.34], leaf: [135, 0.3, 0.46], path: [35, 0.35, 0.82], wall: [25, 0.18, 0.74], acc: [[265, 0.5, 0.66], [45, 0.75, 0.62], [330, 0.5, 0.68]], water: [205, 0.45, 0.66] },
+    { name: 'Autumn', grass: [70, 0.36, 0.58], hedge: [22, 0.55, 0.38], leaf: [40, 0.7, 0.5], path: [32, 0.25, 0.78], wall: [20, 0.12, 0.66], acc: [[12, 0.75, 0.55], [42, 0.85, 0.58], [350, 0.5, 0.5]], water: [195, 0.4, 0.62] },
+    { name: 'Blossom', grass: [120, 0.3, 0.66], hedge: [158, 0.32, 0.33], leaf: [340, 0.55, 0.76], path: [25, 0.18, 0.84], wall: [350, 0.1, 0.76], acc: [[340, 0.65, 0.72], [50, 0.3, 0.92], [300, 0.35, 0.7]], water: [195, 0.5, 0.7] },
+    { name: 'Riviera', grass: [75, 0.34, 0.6], hedge: [165, 0.35, 0.3], leaf: [150, 0.32, 0.4], path: [28, 0.45, 0.76], wall: [40, 0.25, 0.84], acc: [[10, 0.7, 0.58], [210, 0.6, 0.6], [48, 0.8, 0.6]], water: [190, 0.6, 0.62] },
+    { name: 'Moss', grass: [135, 0.28, 0.56], hedge: [165, 0.36, 0.27], leaf: [150, 0.34, 0.38], path: [200, 0.08, 0.76], wall: [210, 0.1, 0.66], acc: [[48, 0.7, 0.62], [280, 0.35, 0.66], [190, 0.45, 0.66]], water: [185, 0.45, 0.6] },
+    { name: 'Tropic', grass: [128, 0.45, 0.56], hedge: [155, 0.5, 0.3], leaf: [140, 0.5, 0.42], path: [42, 0.38, 0.82], wall: [20, 0.3, 0.72], acc: [[330, 0.75, 0.6], [28, 0.9, 0.58], [175, 0.6, 0.5]], water: [180, 0.6, 0.6] },
+    { name: 'Frost', grass: [160, 0.14, 0.8], hedge: [175, 0.25, 0.36], leaf: [165, 0.2, 0.5], path: [210, 0.12, 0.86], wall: [215, 0.12, 0.72], acc: [[350, 0.6, 0.55], [200, 0.4, 0.7], [45, 0.4, 0.8]], water: [200, 0.4, 0.74] },
+    { name: 'Heather', grass: [95, 0.25, 0.58], hedge: [290, 0.25, 0.4], leaf: [300, 0.3, 0.52], path: [35, 0.2, 0.76], wall: [30, 0.08, 0.62], acc: [[300, 0.4, 0.66], [55, 0.6, 0.62], [20, 0.5, 0.6]], water: [200, 0.4, 0.62] },
+    { name: 'Meadow', grass: [62, 0.42, 0.62], hedge: [112, 0.4, 0.34], leaf: [95, 0.42, 0.44], path: [38, 0.34, 0.8], wall: [35, 0.14, 0.7], acc: [[48, 0.9, 0.6], [15, 0.8, 0.6], [215, 0.5, 0.65]], water: [200, 0.5, 0.66] },
+  ];
+  // The hour and the weather. el: how high the sun stands (radians, a range). sun and sky are the colours of the
+  // direct light and of the light from above. shade: how dark the cast shadows are and their colour (cool against
+  // a warm sun). tint, sat, haze and vig are the colour grade laid over the picture.
+  const MOODS = {
+    noon: { el: [0.8, 1.0], sun: [48, 0.5, 0.92], sunI: 0.44, sky: [205, 0.35, 0.95], hemiI: 0.68, shade: [0.26, '34,44,84'], tint: [1, 1, 1], sat: 1.14, haze: 0, hazeCol: [1, 1, 1], vig: 0.12 },
+    golden: { el: [0.5, 0.62], sun: [32, 0.9, 0.78], sunI: 0.56, sky: [38, 0.6, 0.9], hemiI: 0.6, shade: [0.34, '58,36,92'], tint: [1.06, 0.98, 0.86], sat: 1.2, haze: 0.06, hazeCol: [1, 0.86, 0.62], vig: 0.26 },
+    mist: { el: [0.75, 0.95], sun: [50, 0.2, 0.95], sunI: 0.26, sky: [200, 0.15, 0.96], hemiI: 0.8, shade: [0.12, '40,52,70'], tint: [0.97, 1, 1.02], sat: 0.86, haze: 0.3, hazeCol: [0.88, 0.92, 0.94], vig: 0.1 },
+    dusk: { el: [0.45, 0.58], sun: [265, 0.4, 0.72], sunI: 0.32, sky: [235, 0.4, 0.76], hemiI: 0.64, shade: [0.3, '24,22,70'], tint: [0.76, 0.8, 1.02], sat: 1.06, haze: 0.05, hazeCol: [0.5, 0.45, 0.8], vig: 0.4 },
+    rain: { el: [1.0, 1.2], sun: [210, 0.15, 0.86], sunI: 0.22, sky: [210, 0.15, 0.9], hemiI: 0.76, shade: [0.1, '30,40,60'], tint: [0.87, 0.93, 0.99], sat: 0.96, haze: 0.12, hazeCol: [0.72, 0.78, 0.84], vig: 0.22 },
+  };
   function makeTheme(seed) {
     const R = C.makeRng(C.mix(seed, 0x7e3e, 3));
     const f = (a, b) => a + R.r() * (b - a);
-    const gh = R.r() < 0.3 ? f(0, 360) : f(68, 150);            // lawn hue: usually green, sometimes anything
-    const gs = f(0.26, 0.5), gl = f(0.56, 0.67);
-    const rel = R.r();                                           // how the hedge hue relates to the lawn
-    const hh = gh + (rel < 0.55 ? f(-28, 28) : rel < 0.8 ? (R.r() < 0.5 ? -1 : 1) * f(40, 110) : 180 + f(-30, 30));
-    const hs = f(0.3, 0.58), hl = f(0.29, 0.42);
-    const ph = R.r() < 0.6 ? f(22, 52) : gh + 180 + f(-50, 50);
-    const ps = f(0.18, 0.48), plt = Math.max(f(0.74, 0.84), gl + 0.13);
-    const wh = f(0, 360), ws = f(0.04, 0.22), wl = f(0.64, 0.78);
-    const a0 = f(0, 360), spread = f(70, 150), as = f(0.55, 0.85), al = f(0.52, 0.66);
-    const sunHue = R.r() < 0.75 ? f(25, 60) : f(190, 250);
-    const az = f(0.45, 2.7), el = f(0.9, 1.25);
+    const P = PALETTES[R.int(0, PALETTES.length - 1)], dh = f(-6, 6), dl = f(-0.02, 0.02);
+    const col = (v, lUp) => hsl(v[0] + dh, v[1], v[2] + dl + (lUp || 0));
+    const moodName = R.weighted(['noon', 'golden', 'mist', 'dusk', 'rain'], [34, 22, 14, 15, 15]), M = MOODS[moodName];
+    // The sun stands off to one side, a little in front of or behind the garden as the camera sees it: shadows
+    // thrown straight away from the camera would hide behind the hedges that cast them.
+    const side = f(-0.25, 0.7), az = R.r() < 0.5 ? side : Math.PI - side, el = f(M.el[0], M.el[1]);
+    const G = P.grass, gHue = G[0] + dh;
     return {
-      acc: [hsl(a0, as, al), hsl(a0 + spread, as, al), hsl(a0 - spread, as, al)],
-      grass: hsl(gh, gs, gl), outer: hsl(gh, gs, gl - 0.05),
-      room: [0, 1, 2].map((i) => { const h = gh + (i - 1) * f(8, 20), l = gl + f(0.06, 0.12); return [hsl(h, gs, l), hsl(h, gs, l - 0.035)]; }),
-      path: [hsl(ph, ps, plt), hsl(ph, ps, plt - 0.035)],
-      hedge: hsl(hh, hs, hl), hedgeLight: hsl(hh + f(-10, 10), hs, hl + 0.1),
-      leaf: hsl(hh + f(-25, 25), hs, hl + f(0.02, 0.12)),
-      wall: hsl(wh, ws, wl), stone: hsl(wh, ws * 0.7, wl - 0.14),
-      water: hsl(f(185, 215), f(0.45, 0.65), f(0.6, 0.7)),
-      wood: hsl(f(18, 40), f(0.3, 0.5), f(0.3, 0.42)),
-      sun: hsl(sunHue, 0.6, 0.9), sunI: f(0.32, 0.46), sky: hsl(sunHue, 0.5, 0.94), hemiI: f(0.64, 0.74),
+      palette: P.name, mood: moodName, grade: M,
+      acc: P.acc.map((v) => col(v)),
+      grass: col(G), outer: col(G, -0.05),
+      // Plots keep a checkerboard, a shade lighter than the lawn, so that tiles are easy to count.
+      room: [0, 1, 2].map((i) => { const h = gHue + (i - 1) * f(8, 16), l = G[2] + dl + f(0.07, 0.11); return [hsl(h, G[1], l), hsl(h, G[1], l - 0.035)]; }),
+      // Paving comes in three near shades, laid in drifts rather than a checkerboard.
+      path: [col(P.path), col(P.path, -0.03), col(P.path, 0.02)],
+      hedge: col(P.hedge), hedgeLight: col(P.hedge, 0.1),
+      leaf: col(P.leaf),
+      wall: col(P.wall), stone: hsl(P.wall[0] + dh, P.wall[1] * 0.7, P.wall[2] - 0.14),
+      water: col(P.water),
+      wood: hsl(f(20, 36), f(0.32, 0.46), f(0.32, 0.4)),
+      sun: hsl(M.sun[0], M.sun[1], M.sun[2]), sunI: M.sunI, sky: hsl(M.sky[0], M.sky[1], M.sky[2]), hemiI: M.hemiI,
       sunDir: [Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)],
+      // What a thing one tile tall throws on the ground: [east, south] in tiles.
+      shadow: [-Math.cos(az) / Math.tan(el), -Math.sin(az) / Math.tan(el)],
       bush: {
         h: f(0.36, 0.58), round: f(0.1, 0.3), bevel: f(0.04, 0.13), lump: R.r() < 0.5 ? f(0.3, 1) : 0, lumpR: f(0.2, 0.3),
         bloom: R.r() < 0.4 ? f(0.2, 0.8) : 0, bloomCol: R.int(0, 2), jitter: f(0, 0.1), rows: R.int(4, 7), leafRound: R.r(),
@@ -1159,8 +1195,12 @@
   }
   function applyTheme() {
     scene.background = new THREE.Color(th.outer);
-    hemi.color.setHex(th.sky); hemi.groundColor.setHex(shade(th.grass, 0.8)); hemi.intensity = th.hemiI;
+    // Light from below is the lawn's colour pulled towards the cool of the shadows.
+    hemi.color.setHex(th.sky); hemi.groundColor.copy(new THREE.Color(shade(th.grass, 0.8)).lerp(new THREE.Color('rgb(' + th.grade.shade[1] + ')'), 0.3)); hemi.intensity = th.hemiI;
     sun.color.setHex(th.sun); sun.intensity = th.sunI; sun.position.set(th.sunDir[0], th.sunDir[1], th.sunDir[2]);
+    const u = postMat.uniforms, M = th.grade;
+    u.tint.value.set(M.tint[0], M.tint[1], M.tint[2]); u.sat.value = M.sat; u.haze.value = M.haze;
+    u.hazeCol.value.set(M.hazeCol[0], M.hazeCol[1], M.hazeCol[2]); u.vig.value = M.vig;
     document.documentElement.style.setProperty('--meadow', cssHex(th.outer));
     applyWind();
   }
@@ -1233,6 +1273,138 @@
       o.updateMatrix(); drift.mesh.setMatrixAt(i, o.matrix);
     });
     drift.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // Weather that falls or floats: rain under a rain mood, fireflies at dusk. Like the drift it lives in a box
+  // round the camera and wraps from one side to the other.
+  let weather = null;
+  function buildWeather() {
+    weather = null;
+    const kind = th.mood === 'rain' ? 'rain' : th.mood === 'dusk' ? 'fly' : '';
+    if (!kind) return;
+    const n = kind === 'rain' ? 150 : 34, items = [];
+    const material = kind === 'rain'
+      ? new THREE.MeshBasicMaterial({ color: 0xdcecf8, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide })
+      : new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; vec4 p = vec4(position, 1.0);\n#ifdef USE_INSTANCING\n p = instanceMatrix * p;\n#endif\n gl_Position = projectionMatrix * modelViewMatrix * p; }',
+        fragmentShader: 'varying vec2 vUv; void main() { float r = length(vUv - 0.5) * 2.0; float a = pow(max(0.0, 1.0 - r), 2.0); gl_FragColor = vec4(vec3(1.0, 0.92, 0.45) * a, a); }',
+      });
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), material, n);
+    for (let i = 0; i < n; i++) items.push({ x: rnd(-14, 14), y: kind === 'rain' ? rnd(0, 7) : rnd(0.25, 1.3), z: rnd(-13, 9), ph: rnd(0, 6.3), sp: rnd(0.8, 1.2) });
+    mesh.frustumCulled = false; mesh.renderOrder = 3; mesh.visible = partsOn;
+    world.add(mesh);
+    weather = { kind, mesh, items, dummy: new THREE.Object3D() };
+  }
+  function stepWeather(dt, now) {
+    if (!weather || !partsOn) return;
+    const t = now / 1000, o = weather.dummy, wx = wind.dir.value.x, wz = wind.dir.value.y;
+    weather.items.forEach((p, i) => {
+      if (weather.kind === 'rain') {
+        p.y -= 9 * p.sp * dt; p.x += wx * 1.6 * dt; p.z += wz * 1.6 * dt;
+        if (p.y < 0) { p.y += 7; p.x = camX + rnd(-14, 14); p.z = camZ + rnd(-13, 9); }
+        o.position.set(p.x, p.y, p.z); o.rotation.set(0, 0, -wx * 0.18); o.scale.set(0.014, 0.42, 1);
+      } else {
+        // A firefly wanders slowly and glows in slow pulses, each in its own time.
+        p.x += Math.sin(t * 0.7 * p.sp + p.ph) * 0.3 * dt; p.z += Math.cos(t * 0.6 * p.sp + p.ph * 1.7) * 0.3 * dt;
+        p.y = 0.7 + Math.sin(t * 0.9 * p.sp + p.ph) * 0.35;
+        const glow = Math.max(0, Math.sin(t * 1.4 * p.sp + p.ph * 3));
+        o.position.set(p.x, p.y, p.z); o.rotation.set(-0.9, 0, 0); o.scale.setScalar(0.1 + 0.34 * glow);
+      }
+      p.x = camX + ((((p.x - camX + 14) % 28) + 28) % 28) - 14;
+      p.z = camZ + ((((p.z - camZ + 13) % 22) + 22) % 22) - 13;
+      o.updateMatrix(); weather.mesh.setMatrixAt(i, o.matrix);
+    });
+    weather.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // Petals falling in the courtyards the butterflies keep: each spirals down, lies a moment, and starts again.
+  function buildPetals(homes) {
+    if (!homes.length) return;
+    const per = 6, n = homes.length * per, o = new THREE.Object3D(), c = new THREE.Color();
+    const mesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.05, 6), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), n);
+    const list = [];
+    for (let i = 0; i < n; i++) {
+      const h = homes[(i / per) | 0];
+      list.push({ x: cellX(h), z: cellY(h), ph: rnd(0, 6.3), r: rnd(0.2, 0.9), fall: rnd(5, 9), spin: rnd(0.5, 1.4) * (i % 2 ? 1 : -1) });
+      mesh.setColorAt(i, c.setHex(th.acc[i % 3]).lerp(new THREE.Color(0xffffff), 0.35));
+    }
+    mesh.frustumCulled = false;
+    world.add(mesh);
+    tickers.push((now) => {
+      mesh.visible = partsOn;
+      if (!partsOn) return;
+      const t = now / 1000;
+      list.forEach((p, i) => {
+        const k = ((t + p.ph * 3) % p.fall) / p.fall, y = Math.max(0.03, 1.5 * (1 - k * 1.25)), a = p.ph + t * p.spin * (y > 0.04 ? 1 : 0);
+        o.position.set(p.x + Math.cos(a) * p.r, y, p.z + Math.sin(a) * p.r);
+        if (y > 0.04) o.rotation.set(t * 2 + p.ph, a, t * 1.3); else o.rotation.set(-Math.PI / 2, 0, p.ph);
+        o.updateMatrix(); mesh.setMatrixAt(i, o.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+    });
+  }
+
+  // Small birds perched on the hedges. One flies off when a gardener comes close, and settles on another
+  // hedge some way away.
+  let birds = [];
+  function buildBirds() {
+    birds = [];
+    const BR = C.makeRng(C.mix(L.seed, 0xB12D, 3)), W = L.W, perches = [];
+    for (let c = 0; c < L.cells.length; c++) {
+      if (L.cells[c] !== T.HEDGE || lowCell.has(c) || L.fixtureAt[c]) continue;
+      const x = c % W, y = (c / W) | 0;
+      if (x < 1 || y < 1 || x > W - 2 || y > L.H - 2) continue;
+      if ([c - W, c + 1, c + W, c - 1].some((q) => L.cells[q] === T.PATH)) perches.push(c);
+    }
+    if (perches.length < 4) return;
+    const count = Math.min(9, 3 + ((perches.length / 40) | 0));
+    for (let i = 0; i < count; i++) {
+      const g = new THREE.Group(), col = th.acc[i % 3], wingMat = mat(shade(col, 0.8), { side: THREE.DoubleSide });
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), mat(col)); body.scale.set(0.8, 0.85, 1.25); body.position.y = 0.07; g.add(body);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), mat(col)); head.position.set(0, 0.14, 0.07); g.add(head);
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.05, 5), mat(0xe8a23a)); beak.rotation.x = Math.PI / 2; beak.position.set(0, 0.135, 0.125); g.add(beak);
+      const wings = [-1, 1].map((sd) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.06, 0, 0, -0.07, sd * 0.17, 0, -0.02], 3));
+        geo.computeVertexNormals();
+        const w = new THREE.Mesh(geo, wingMat); w.position.set(sd * 0.04, 0.1, 0); g.add(w);
+        return w;
+      });
+      const at = BR.pick(perches);
+      const b = { g, wings, c: at, x: at % W, z: (at / W) | 0, flying: 0, from: null, to: null, ph: BR.r() * 6.3, turn: BR.r() * 6.3 };
+      g.position.set(b.x, hedgeH, b.z); g.rotation.y = b.turn;
+      world.add(g); birds.push(b);
+    }
+    let last = 0;
+    tickers.push((now) => {
+      const dt = Math.min(0.05, last ? (now - last) / 1000 : 0), t = now / 1000;
+      last = now;
+      for (const b of birds) {
+        if (!b.flying) {
+          // Perched: wings folded, a peck now and then.
+          const peck = Math.max(0, Math.sin(t * 1.3 + b.ph) - 0.9) * 10;
+          b.g.rotation.x = peck * 0.5; b.g.position.y = hedgeH + Math.abs(Math.sin(t * 6 + b.ph)) * 0.02 * (Math.sin(t * 0.5 + b.ph) > 0.7 ? 1 : 0);
+          b.wings[0].rotation.z = 1.2; b.wings[1].rotation.z = -1.2;
+          let near = Math.hypot(pl.x - b.x, pl.z - b.z) < 1.5;
+          net.others.forEach((o) => { if (Math.hypot(o.x - b.x, o.z - b.z) < 1.5) near = true; });
+          if (!near) continue;
+          // Off to a perch between 4 and 10 tiles away, the nearest such if none fits.
+          const far = perches.filter((q) => { const d = Math.hypot(q % W - b.x, ((q / W) | 0) - b.z); return d > 4 && d < 10 && !birds.some((o) => o.c === q); });
+          const to = far.length ? far[(Math.random() * far.length) | 0] : perches[(Math.random() * perches.length) | 0];
+          b.from = { x: b.x, z: b.z }; b.to = { x: to % W, z: (to / W) | 0 }; b.c = to; b.flying = 0.0001;
+          b.g.rotation.x = 0; b.g.rotation.y = Math.atan2(b.to.x - b.x, b.to.z - b.z);
+        } else {
+          b.flying += dt / 1.8;
+          const k = Math.min(1, b.flying), e = k * k * (3 - 2 * k);
+          b.x = b.from.x + (b.to.x - b.from.x) * e; b.z = b.from.z + (b.to.z - b.from.z) * e;
+          b.g.position.set(b.x, hedgeH + Math.sin(k * Math.PI) * 1.3, b.z);
+          const flap = Math.sin(t * 28) * 0.9;
+          b.wings[0].rotation.z = flap; b.wings[1].rotation.z = -flap;
+          if (k >= 1) { b.flying = 0; b.g.position.y = hedgeH; }
+        }
+      }
+    });
   }
 
   // Toon surface textures, drawn in greys and tinted by each material's colour. All of them tile.
@@ -1342,7 +1514,11 @@
 
   // One mesh for a whole mass of hedge or wall tiles. Outer corners are rounded, exposed top edges
   // are bevelled, and the vertex colours darken towards the ground (ambient occlusion).
-  function massGeometry(inAt, top, rad, bev, jit, R) {
+  function massGeometry(inAt, top, rad, bev, jit, R, roll) {
+    // roll: how far the top rises and dips from place to place. It depends only on where a point is, so
+    // neighbouring tiles still meet.
+    const s1 = R.r() * 6.3, s2 = R.r() * 6.3;
+    const ht = (x, z) => (roll ? top + roll * (Math.sin(x * 2.1 + s1) * Math.sin(z * 1.7 + s2) * 0.65 + Math.sin((x + z) * 3.3 + s1) * 0.35) : top);
     const pos = [], nor = [], uv = [], col = [], K = 3;
     const v = (x, y, z, nx, ny, nz, u, w, c) => { pos.push(x, y, z); nor.push(nx, ny, nz); uv.push(u, w); col.push(c, c, c); };
     const SIDE = { n: [0, -1], w: [-1, 0], s: [0, 1], e: [1, 0] };
@@ -1370,13 +1546,15 @@
         const straight = i % (K + 1) === K, hidden = straight && !ex[CORNER[(i / (K + 1)) | 0][3]];
         const up = p[0] + p[1], uq = q[0] + q[1], moved = p[0] !== q[0] || p[1] !== q[1];
         if (moved && !hidden) {
-          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], y0, q[1], q[2], 0, q[3], uq, y0, dark); v(q[0], y1, q[1], q[2], 0, q[3], uq, y1, mid);
-          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], y1, q[1], q[2], 0, q[3], uq, y1, mid); v(p[0], y1, p[1], p[2], 0, p[3], up, y1, mid);
+          const pe = ht(p[0], p[1]) - bev, qe = ht(q[0], q[1]) - bev;
+          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], y0, q[1], q[2], 0, q[3], uq, y0, dark); v(q[0], qe, q[1], q[2], 0, q[3], uq, y1, mid);
+          v(p[0], y0, p[1], p[2], 0, p[3], up, y0, dark); v(q[0], qe, q[1], q[2], 0, q[3], uq, y1, mid); v(p[0], pe, p[1], p[2], 0, p[3], up, y1, mid);
         }
         if (moved || p1[0] !== q1[0] || p1[1] !== q1[1]) {
-          v(p[0], y1, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q[0], y1, q[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, y1, mid); v(q1[0], top, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite);
-          v(p[0], y1, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q1[0], top, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite); v(p1[0], top, p1[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, top, lite);
-          v(cx, top, cy, 0, 1, 0, cx, cy, lite); v(p1[0], top, p1[1], 0, 1, 0, p1[0], p1[1], lite); v(q1[0], top, q1[1], 0, 1, 0, q1[0], q1[1], lite);
+          const pe = ht(p[0], p[1]) - bev, qe = ht(q[0], q[1]) - bev, pt = ht(p1[0], p1[1]), qt = ht(q1[0], q1[1]);
+          v(p[0], pe, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q[0], qe, q[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, y1, mid); v(q1[0], qt, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite);
+          v(p[0], pe, p[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, y1, mid); v(q1[0], qt, q1[1], q[2] * 0.7, 0.7, q[3] * 0.7, uq, top, lite); v(p1[0], pt, p1[1], p[2] * 0.7, 0.7, p[3] * 0.7, up, top, lite);
+          v(cx, ht(cx, cy), cy, 0, 1, 0, cx, cy, lite); v(p1[0], pt, p1[1], 0, 1, 0, p1[0], p1[1], lite); v(q1[0], qt, q1[1], 0, 1, 0, q1[0], q1[1], lite);
         }
       }
     }
@@ -1388,6 +1566,12 @@
     return geo;
   }
 
+  // Which of the three paving shades a tile takes: broad drifts of one shade, not a checkerboard.
+  function paveShade(x, y) {
+    const a = (L.seed % 97) * 0.13, n = Math.sin(x * 0.83 + a) + Math.sin(y * 1.07 + a * 2.1) + Math.sin((x - y) * 0.47 + a * 3.3);
+    return n < -0.7 ? 1 : n > 0.9 ? 2 : 0;
+  }
+
   // Ground-level ambient occlusion: soft dark bands painted where the ground meets something tall.
   // Ambient occlusion is the painted ground shade plus the darkening at the foot of hedges and walls.
   let aoMesh = null;
@@ -1397,7 +1581,7 @@
     for (const m of aoMats) if (m.vertexColors !== aoOn) { m.vertexColors = aoOn; m.needsUpdate = true; }
   }
   function aoLayer(shadows) {
-    const S = 20, W = L.W, H = L.H, cv = document.createElement('canvas');
+    const S = 24, W = L.W, H = L.H, cv = document.createElement('canvas');
     cv.width = W * S; cv.height = H * S;
     const g = cv.getContext('2d'), d = S * 0.55, INK = 'rgba(16,30,22,';
     const tall = (x, y) => {
@@ -1423,6 +1607,58 @@
         gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
         g.fillStyle = gr; g.fillRect(px + (dx > 0 ? S - d : 0), py + (dy > 0 ? S - d : 0), d, d);
       }
+    }
+    // Wear on the paving, so the tiles stop reading as a grid: grass creeping out from the foot of the hedges
+    // and moss in patches. Painted before the shadows so that those fall over it.
+    {
+      const WR = C.makeRng(C.mix(L.seed, 0x3055, 9)), wf = (a, b) => a + WR.r() * (b - a);
+      const gcol = new THREE.Color(th.grass), rgb = Math.round(gcol.r * 255) + ',' + Math.round(gcol.g * 255) + ',' + Math.round(gcol.b * 255);
+      const dab = (qx, qy, r, a) => {
+        const gr = g.createRadialGradient(qx, qy, 0, qx, qy, r);
+        gr.addColorStop(0, 'rgba(' + rgb + ',' + a + ')'); gr.addColorStop(0.6, 'rgba(' + rgb + ',' + (a * 0.7) + ')'); gr.addColorStop(1, 'rgba(' + rgb + ',0)');
+        g.fillStyle = gr; g.fillRect(qx - r, qy - r, r * 2, r * 2);
+      };
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const c = y * W + x;
+        if (L.cells[c] !== T.PATH) continue;
+        const px = x * S, py = y * S;
+        for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+          if (!tall(x + dx, y + dy) || L.cells[(y + dy) * W + x + dx] !== T.HEDGE) continue;
+          for (let i = WR.int(1, 3); i > 0; i--) {
+            const t = wf(0.05, 0.95), e = wf(0, 0.12);
+            dab(px + (dx ? (dx > 0 ? 1 - e : e) : t) * S, py + (dy ? (dy > 0 ? 1 - e : e) : t) * S, wf(0.14, 0.3) * S, wf(0.35, 0.6));
+          }
+        }
+        if (WR.r() < 0.22) dab(px + wf(0.1, 0.9) * S, py + wf(0.1, 0.9) * S, wf(0.1, 0.22) * S, wf(0.25, 0.5));
+      }
+    }
+    // Cast shadows: everything tall throws its outline along the ground, away from the sun. They are drawn
+    // solid on a sheet of their own and laid on in one go, so that overlapping shadows do not double up.
+    {
+      const sc = document.createElement('canvas');
+      sc.width = cv.width; sc.height = cv.height;
+      const q = sc.getContext('2d'), ox = th.shadow[0] * S, oy = th.shadow[1] * S;
+      q.fillStyle = 'rgb(' + th.grade.shade[1] + ')';
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (!tall(x, y)) continue;
+        const h = L.cells[y * W + x] === T.WALL ? WALL_H : hedgeH, sx = ox * h, sy = oy * h, x0 = x * S, y0 = y * S;
+        // The square at its foot, the same square where the top's shadow falls, and the sweep between them.
+        // Each piece is filled on its own: filled together, pieces wound opposite ways would cancel out.
+        for (const [ax, ay, bx, by] of [[0, 0, S, 0], [S, 0, S, S], [S, S, 0, S], [0, S, 0, 0]]) {
+          q.beginPath(); q.moveTo(x0 + ax, y0 + ay); q.lineTo(x0 + bx, y0 + by); q.lineTo(x0 + bx + sx, y0 + by + sy); q.lineTo(x0 + ax + sx, y0 + ay + sy); q.closePath(); q.fill();
+        }
+        q.fillRect(x0 + sx, y0 + sy, S, S);
+      }
+      // Trees and marvels: a round shadow thrown as far as they are tall, taken as about twice their width.
+      for (const s of shadows) {
+        const h = s.r * 2, steps = 6;
+        for (let i = 0; i <= steps; i++) { q.beginPath(); q.arc((s.x + 0.5) * S + ox * h * i / steps, (s.z + 0.5) * S + oy * h * i / steps, s.r * S * (0.55 + 0.3 * i / steps), 0, 7); q.fill(); }
+      }
+      g.save();
+      g.globalAlpha = th.grade.shade[0];
+      if ('filter' in g) g.filter = 'blur(' + (S * 0.09).toFixed(1) + 'px)';
+      g.drawImage(sc, 0, 0);
+      g.restore();
     }
     for (const s of shadows) {
       const qx = (s.x + 0.5) * S, qy = (s.z + 0.5) * S, gr = g.createRadialGradient(qx, qy, 0, qx, qy, s.r * S);
@@ -1935,7 +2171,7 @@
         }
       } else if (t === T.PATH || t === T.DOOR) {
         if (!(plan.river && plan.river.bridges.has(c))) {
-          sbox(1, 0.2, 1, th.path[(x + y) % 2], x, -0.1, y, 'path');
+          sbox(1, 0.2, 1, th.path[paveShade(x, y)], x, -0.1, y, 'path');
           // A courtyard, where a hedge was cleared away: a few small blossoms underfoot.
           if (courtAt.has(c)) {
             const CR = C.makeRng(C.mix(L.seed, c, 91));
@@ -1963,7 +2199,7 @@
     }
     const hedgeMat = mat(th.hedge, { tex: 'hedge', vertexColors: true, sway: BUSH, mass: true }), wallMat = mat(th.wall, { tex: 'wall', vertexColors: true });
     for (const m of [hedgeMat, wallMat]) if (!aoMats.includes(m)) aoMats.push(m);
-    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R), hedgeMat));
+    world.add(new THREE.Mesh(massGeometry(hedgeAt, hedgeH, th.bush.round, th.bush.bevel, th.bush.jitter, R, 0.05), hedgeMat));
     world.add(new THREE.Mesh(massGeometry(wallAt, WALL_H, 0.07, 0.05, 0, R), wallMat));
     L.rooms.forEach((room) => {
       if (room.plate >= 0) {
@@ -2040,6 +2276,7 @@
         if (homes.some((h) => Math.abs(cellX(h) - cellX(c)) + Math.abs(cellY(h) - cellY(c)) < 5)) continue;
         homes.push(c);
       }
+      buildPetals(homes);
       for (const c of homes) {
         const flies = [0, 1].map(() => { const b = sprite('🦋', 0.44); b.userData = { ph: BR.r() * 6.3, rate: 900 + BR.r() * 500, wide: 0.5 + BR.r() * 0.5 }; world.add(b); return b; });
         const hx = cellX(c), hz = cellY(c);
@@ -2052,7 +2289,9 @@
         });
       }
     }
+    buildBirds();
     buildDrift();
+    buildWeather();
     aoLayer(shadows);
     L.statues.forEach((_, s) => { const g = buildStatue(s); statueMesh.push(g); world.add(g); });
     L.fixtures.forEach((f2) => {
@@ -3644,7 +3883,7 @@
   const TOGGLES = {
     blur: { label: 'Tilt-shift blur', get: () => blurOn, set: (v) => { blurOn = v; } },
     ao: { label: 'Ambient occlusion', get: () => aoOn, set: (v) => { aoOn = v; applyAO(); } },
-    parts: { label: 'Seeds, leaves and dust', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; } },
+    parts: { label: 'Seeds, leaves and dust', get: () => partsOn, set: (v) => { partsOn = v; if (drift) drift.mesh.visible = v; if (weather) weather.mesh.visible = v; } },
     wind: { label: 'Wind', get: () => windOn, set: (v) => { windOn = v; if (th) applyWind(); } },
   };
   function markToggles() {
@@ -3837,8 +4076,8 @@
     botFrame(dt, now);
     stepParts(dt);
     stepAllFeet();
-    wind.time.value = now / 1000;
-    stepDrift(dt, now);
+    wind.time.value = now / 1000; wind.near.value.set(pl.x, pl.z);
+    stepDrift(dt, now); stepWeather(dt, now);
     for (const t of tickers) t(now);
 
     for (let i = anims.length - 1; i >= 0; i--) {
@@ -3916,7 +4155,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get river() { return riverPlan; },
+  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {

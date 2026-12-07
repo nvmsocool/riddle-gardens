@@ -220,6 +220,43 @@ const TESTS = {
     await turn(W, 'too early');
     await turn(-W, 'too late');
   },
+  // Every garden takes one of the hand-made palettes and a mood (hour and weather), the same ones each time
+  // it is grown from its seed, and throws shadows of some length.
+  async looks() {
+    const seen = [];
+    for (let i = 0; i < 2; i++) {
+      clear();
+      const h = await open('net-test.html#garden-4242-1');
+      await until(() => ready(h), 30000, 'the garden');
+      const r = rg(h), th = r.theme;
+      if (!r.palettes.includes(th.palette)) throw new Error('palette "' + th.palette + '" is not one of the hand-made ones');
+      if (!r.moods.includes(th.mood)) throw new Error('mood "' + th.mood + '" is not one of the moods');
+      const len = Math.hypot(th.shadow[0], th.shadow[1]);
+      if (!(len > 0.3 && len < 3)) throw new Error('a thing one tile tall throws a shadow ' + len.toFixed(2) + ' tiles long');
+      seen.push(th.palette + ' / ' + th.mood + ' / ' + th.shadow.map((v) => v.toFixed(3)));
+    }
+    if (seen[0] !== seen[1]) throw new Error('the same garden looked different the second time: ' + seen.join(' then '));
+    log('  ' + seen[0]);
+  },
+  // A bird on a hedge flies off when the gardener comes close, and settles somewhere else.
+  async birds() {
+    const h = await open('net-test.html#garden-4242-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h);
+    if (!r.birds.length) throw new Error('no birds in this garden');
+    const b = r.birds.find((o) => Math.hypot(o.x - r.pl.x, o.z - r.pl.z) > 3);
+    if (!b) throw new Error('every bird sits by the gate: pick another seed for the test');
+    await wait(400);
+    if (b.flying) throw new Error('a bird far from the gardener is flying');
+    const x0 = b.x, z0 = b.z;
+    r.pl.x = b.x + 0.9; r.pl.z = b.z;
+    await until(() => b.flying > 0, 3000, 'the bird to take off');
+    await until(() => !b.flying, 6000, 'the bird to settle');
+    const went = Math.hypot(b.x - x0, b.z - z0);
+    if (went < 2) throw new Error('the bird settled only ' + went.toFixed(1) + ' tiles away');
+    log('  the bird flew ' + went.toFixed(1) + ' tiles');
+  },
   // On a device that cannot keep up, the game draws fewer pixels until it can.
   async slowDevice() {
     const h = await open('net-test.html#garden-4242-2');
