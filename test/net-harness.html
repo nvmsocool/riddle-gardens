@@ -376,6 +376,14 @@ const TESTS = {
     if (!r.ring.visible) throw new Error('no ring under the sign the gardener faces');
     const act = w.document.getElementById('act');
     if (!act.hidden) throw new Error('the word "' + act.textContent + '" floats over the sign');
+    // Nor over the gardener who holds a toy and faces nothing.
+    const spot = L.cells.findIndex((_, q) => [q, q - W, q + W, q - 1, q + 1].every((x) => L.cells[x] === T.PATH && !L.gateAt[x] && !L.fixtureAt[x]) && !r.items.some((it, i) => r.state.iloc[i] === q));
+    if (spot < 0 || !r.items.some((it) => it.kind === 'toy')) throw new Error('no open ground or no toy in this garden: pick another seed for the test');
+    r.give('toy', 0);
+    r.pl.x = spot % W; r.pl.z = Math.floor(spot / W);
+    await wait(300);
+    if (r.probe()) throw new Error('the gardener faces a thing on open ground');
+    if (!act.hidden) throw new Error('the word "' + act.textContent + '" floats over the gardener who holds a toy');
   },
   // The greeting and the signs are cards without a button or a heading about a garden. A touch that
   // lands on the card itself goes through to the garden: the card closes and the walk starts.

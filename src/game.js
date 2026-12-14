@@ -4270,10 +4270,10 @@
     if ($('ring').hidden !== ringOff) $('ring').hidden = ringOff;
     const a = frozen || won ? null : probe();
     const btn = $('act');
-    const mine = myItem(), toy = !a && !frozen && !won && mine >= 0 && items[mine].kind === 'toy' && st.held < 0;
-    // A thing in the world that can be used shows a ring under it and no word. A word floats only
-    // over the gardener: for a toy in hand, which has no ring, and while a shared garden answers.
-    const label = net.pending ? '…' : toy ? TOYS[toyKind].verb : '';
+
+    // No word floats over anything: a thing that can be used shows a ring under it, and a toy in
+    // hand shows in the slot. Three dots over the gardener mean only that a shared garden is answering.
+    const label = net.pending ? '…' : '';
     if (btn.textContent !== label) btn.textContent = label;
     btn.hidden = !label || frozen;
     if (!btn.hidden) {
