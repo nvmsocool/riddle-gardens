@@ -212,13 +212,77 @@ const TESTS = {
       const x = c % W, z = Math.floor(c / W);
       r.pl.x = x; r.pl.z = z + Math.sign(side) * 0.65;
       w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd' }));
-      await wait(900);
+      // Held until the gardener is through, for up to three seconds: a slow machine draws few frames.
+      for (let t = 0; t < 30 && r.pl.x < x + 0.8; t++) await wait(100);
       w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'd' }));
       if (r.pl.x < x + 0.8) throw new Error('turning east ' + name + ' got the gardener only ' + (r.pl.x - x).toFixed(2) + ' tiles');
       log('  turned east ' + name + ': ' + (r.pl.x - x).toFixed(2) + ' tiles on');
     };
     await turn(W, 'too early');
     await turn(-W, 'too late');
+  },
+  // Things answer with a show, not a sentence: the crystal throws one star for each statue of its plot,
+  // green for a statue in its final place and grey for the rest; a shut gate rattles; a wheel turns.
+  async shows() {
+    clear();
+    const h = await open('net-test.html#garden-4246-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h), L = r.level, W = L.W, w = h.contentWindow, toast = w.document.getElementById('toast');
+    // Stand beside tile c, on whichever side lets the gardener face it, and use it.
+    const use = async (c, kinds, what) => {
+      for (const [d, key] of [[W, 'w'], [-W, 's'], [1, 'a'], [-1, 'd']]) {
+        r.pl.x = (c + d) % W; r.pl.z = Math.floor((c + d) / W);
+        w.dispatchEvent(new w.KeyboardEvent('keydown', { key }));
+        await wait(300);
+        w.dispatchEvent(new w.KeyboardEvent('keyup', { key }));
+        await wait(120);
+        const a = r.probe();
+        if (a && a.c === c && kinds.includes(a.t)) { toast.hidden = true; r.interact(); return a; }
+      }
+      throw new Error('the gardener cannot reach ' + what + ': pick another seed for the test');
+    };
+    const quiet = (what) => { if (!toast.hidden) throw new Error(what + ' answers in words: "' + toast.textContent + '"'); };
+    // The crystal, first with nothing in place, then with one statue moved to its final tile.
+    const orb = L.fixtures.find((f) => f.type === 'oracle'), S = L.rooms[orb.room].statues;
+    for (const move of [false, true]) {
+      if (move) { r.state.pos = r.state.pos.slice(); const q = S.find((s) => r.state.pos[s] !== L.target[s]); r.state.pos[q] = L.target[q]; }
+      const want = S.filter((q) => r.state.pos[q] === L.target[q]).length;
+      await use(orb.cell, ['oracle'], 'the crystal');
+      quiet('the crystal');
+      const st = r.stars;
+      if (!st || st.total !== S.length || st.done !== want) throw new Error('the crystal threw ' + (st ? st.done + ' green of ' + st.total : 'no stars') + ', not ' + want + ' of ' + S.length);
+      const cols = st.group.children.filter((b) => b.userData.head).map((b) => b.material.color.getHexString());
+      const green = cols.filter((x) => x === '3ff07a').length, grey = cols.filter((x) => x === '7f868d').length;
+      if (green !== want || grey !== S.length - want) throw new Error('star colours: ' + green + ' green and ' + grey + ' grey, not ' + want + ' and ' + (S.length - want));
+      await wait(600);
+      const heads = st.group.children.filter((b) => b.userData.head);
+      if (!heads.every((b) => b.visible && b.position.length() > 0.3)) throw new Error('not every star has left the crystal after 0.6 s');
+      for (const a of heads) for (const b of heads) if (a !== b && a.position.distanceTo(b.position) < 0.4) throw new Error('two stars fly on top of each other');
+      await wait(1800);
+      if (st.group.parent) throw new Error('the stars were not cleared away');
+      log('  crystal: ' + green + ' green, ' + grey + ' grey');
+    }
+    // A shut gate.
+    const gt = L.gates.find((g) => !h.contentWindow.Core.gateOpen(g, r.state.opened, r.state.bits));
+    const inner = r.gateMesh[gt.id].userData.inner;
+    await use(gt.c, ['locked', 'barred'], 'a shut gate');
+    quiet('the gate');
+    let far = 0;
+    for (let i = 0; i < 12; i++) { await wait(25); far = Math.max(far, Math.abs(inner.position.x) + Math.abs(inner.position.z)); }
+    if (far < 0.01) throw new Error('the shut gate did not rattle');
+    await wait(400);
+    if (inner.position.x || inner.position.z) throw new Error('the gate did not come to rest in its place');
+    // The wheels.
+    for (const type of ['spin', 'winch']) {
+      const f = L.fixtures.find((x) => x.type === type), turn = r.fixtureMesh[f.id].userData.turn, ax = r.fixtureMesh[f.id].userData.axis;
+      await use(f.cell, [type], 'the ' + type);
+      let most = 0;
+      for (let i = 0; i < 16; i++) { await wait(25); most = Math.max(most, Math.abs(turn.rotation[ax])); }
+      if (most < 0.05) throw new Error('the ' + type + ' wheel did not turn');
+      await wait(900);
+      log('  ' + type + ' turned ' + most.toFixed(2) + ' rad');
+    }
   },
   // A thing the gardener can use is marked by the ring under it alone: no word floats over it.
   async wordless() {

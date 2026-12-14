@@ -407,20 +407,22 @@
       const sp = sprite('❓', 0.46); sp.position.y = 0.92; g.add(sp); g.userData.icon = sp;
     } else if (f.type === 'winch') {
       // A rope drum between two trestles, with a crank on one end.
+      // The drum, its rope and the crank sit in one reel that turns when the winch is worked.
+      const reel = new THREE.Group(); reel.position.y = 0.3; g.add(reel); g.userData.turn = reel; g.userData.axis = 'x';
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.46, 16), mat(0xd98a3a));
-      drum.rotation.z = Math.PI / 2; drum.position.y = 0.3; g.add(drum);
+      drum.rotation.z = Math.PI / 2; reel.add(drum);
       for (const sx of [-1, 1]) {
-        const cheek = cyl(0.24, 0.24, 0.04, 0xb56f2c, sx * 0.24, 0.3, 0, 16); cheek.rotation.z = Math.PI / 2; g.add(cheek);
+        const cheek = cyl(0.24, 0.24, 0.04, 0xb56f2c, sx * 0.24, 0, 0, 16); cheek.rotation.z = Math.PI / 2; reel.add(cheek);
         for (const sz of [-1, 1]) { const leg = box(0.07, 0.42, 0.07, 0x7a5a36, sx * 0.3, 0.19, sz * 0.13); leg.rotation.x = sz * 0.5; g.add(leg); }
       }
       for (let i = -2; i <= 2; i++) {
         const rope = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.022, 6, 16), mat(i % 2 ? 0xe8d9b0 : 0xd9c698));
-        rope.rotation.y = Math.PI / 2; rope.position.set(i * 0.075, 0.3, 0); g.add(rope);
+        rope.rotation.y = Math.PI / 2; rope.position.set(i * 0.075, 0, 0); reel.add(rope);
       }
       const crank = new THREE.Group();
       crank.add(box(0.04, 0.26, 0.05, 0x4a4038, 0, 0.1, 0));
       const grip = cyl(0.035, 0.035, 0.16, 0xd9694a, 0.08, 0.22, 0, 8); grip.rotation.z = Math.PI / 2; crank.add(grip);
-      crank.position.set(0.37, 0.3, 0); crank.rotation.x = 0.6; g.add(crank);
+      crank.position.set(0.37, 0, 0); crank.rotation.x = 0.6; reel.add(crank);
     } else if (f.type === 'spin') {
       // A capstan: a stone post with a spoked wheel to push round.
       g.add(cyl(0.2, 0.24, 0.1, 0xa59a80, 0, 0.05, 0, 12));
@@ -434,7 +436,7 @@
         wheel.add(ball(0.055, 0xd9694a, Math.cos(a) * 0.37, 0, Math.sin(a) * 0.37));
       }
       wheel.add(ball(0.08, 0x7a5a36, 0, 0.02, 0, 0.7));
-      wheel.position.y = 0.5; g.add(wheel);
+      wheel.position.y = 0.5; g.add(wheel); g.userData.turn = wheel; g.userData.axis = 'y';
     } else if (f.type === 'oracle') {
       // A crystal ball in a clawed stand.
       g.add(cyl(0.2, 0.24, 0.07, 0x4f4270, 0, 0.035, 0, 14));
@@ -2326,6 +2328,7 @@
     if (list.length > 300) list.shift();
   }
   function syncMeshes() {
+    for (const a of anims) if (a.fx && a.done) a.done();   // a show in mid-air tidies up after itself
     anims.length = 0;
     L.statues.forEach((_, s) => {
       const c = st.pos[s];
@@ -2443,6 +2446,55 @@
 
   function animate(dur, fn, done) { anims.push({ t: 0, dur, fn, done }); }
 
+  // ---------- what a thing does when it is used ----------
+  // A show that changes nothing in the garden. If the garden is redrawn half way, it is put away at once.
+  function show(dur, fn, done) { anims.push({ t: 0, dur, fn, done, fx: true }); }
+  // A winch or a turntable wheel goes round once when it works. When it cannot, it jerks and springs back.
+  function turnWheel(f, works) {
+    const g = fixtureMesh[f.id], w = g && g.userData.turn;
+    if (!w) return;
+    const ax = g.userData.axis, dir = ax === 'y' ? -1 : 1;
+    const ease = (k) => k * k * (3 - 2 * k);
+    if (works) show(0.7, (k) => { w.rotation[ax] = dir * ease(k) * Math.PI * 2; }, () => { w.rotation[ax] = 0; });
+    else show(0.3, (k) => { w.rotation[ax] = dir * Math.sin(k * Math.PI) * Math.sin(k * Math.PI * 3) * 0.3; }, () => { w.rotation[ax] = 0; });
+  }
+  // A shut gate rattles in its posts when someone tries it.
+  function rattleGate(gt) {
+    const inner = gateMesh[gt.id].userData.inner;
+    show(0.34, (k) => {
+      const s = Math.sin(k * Math.PI * 7) * (1 - k);
+      inner.position.x = s * 0.035; inner.position.z = -s * 0.035; inner.rotation.y = s * 0.05;
+    }, () => { inner.position.x = inner.position.z = 0; inner.rotation.y = 0; });
+  }
+  // The crystal answers in shooting stars, one for each statue of its plot: bright green for a statue
+  // that stands in its final place, grey for one that does not. Which star is whose it does not say.
+  const STAR_HEX = { done: 0x3ff07a, todo: 0x7f868d };
+  let lastStars = null;
+  function shootStars(f, done, total) {
+    const g = fixtureMesh[f.id], grp = new THREE.Group(), stars = [];
+    grp.position.copy(g.position); grp.position.y += 0.42;
+    world.add(grp);
+    const turn = (f.cell % 7) * 0.9;
+    for (let i = 0; i < total; i++) {
+      // Green stars are dealt evenly round the ring, so that neither colour bunches up.
+      const lit = Math.floor((i + 1) * done / total) > Math.floor(i * done / total), m = new THREE.MeshBasicMaterial({ color: lit ? STAR_HEX.done : STAR_HEX.todo, transparent: true, depthTest: false });
+      const parts = [0.17, 0.135, 0.105, 0.08, 0.055, 0.035].map((r, j) => {
+        const b = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), m);
+        b.visible = false; b.renderOrder = 20; b.userData.head = !j; grp.add(b); return b;
+      });
+      stars.push({ m, parts, a: turn + i / total * Math.PI * 2, wait: (i / total) * 0.35, lit });
+    }
+    lastStars = { done, total, n: stars.length, group: grp };
+    const at = (s, k, p) => { p.set(Math.cos(s.a) * 1.7 * k, 0.1 + 2.3 * k - 1.6 * k * k, Math.sin(s.a) * 1.7 * k); };
+    show(1.8, (k) => {
+      for (const s of stars) {
+        const u = Math.min(1, Math.max(0, (k * 1.8 - s.wait) / 1.35));
+        s.m.opacity = u >= 1 ? 0 : 1 - u * u * u * u;
+        s.parts.forEach((b, j) => { const uj = u - j * 0.05; b.visible = u > 0 && u < 1 && uj > 0; if (b.visible) at(s, uj, b.position); });
+      }
+    }, () => { world.remove(grp); stars.forEach((s) => { s.m.dispose(); s.parts.forEach((b) => b.geometry.dispose()); }); });
+  }
+
   function readSign(f) {
     signNear.f = f; signNear.done = true;
     readSigns.add(f.id);
@@ -2486,17 +2538,15 @@
       const mesh = statueMesh[a.s], bx = mesh.position.x;
       animate(0.22, (k) => { mesh.position.x = bx + Math.sin(k * Math.PI * 4) * 0.04; }, () => { mesh.position.x = bx; });
       toast(L.statues[a.s].name + " won't budge that way.");
-    } else if (a.t === 'locked') {
-      toast('Locked. It needs the ' + C.KEY_NAMES[a.g.key] + ' key.');
-    } else if (a.t === 'barred') {
-      toast('Barred. A ' + C.LEVER_NAMES[a.g.lever] + ' lever somewhere moves it.');
+    } else if (a.t === 'locked' || a.t === 'barred') {
+      rattleGate(a.g);
     } else if (a.t === 'sign') {
       readSign(a.f);
     } else if (a.t === 'plaque') {
       showDialog(L.rooms[a.f.room].name + ' Garden', rulesHtml(a.f.room));
     } else if (a.t === 'oracle') {
       const S = L.rooms[a.f.room].statues, k = S.filter((q) => st.pos[q] === L.target[q]).length;
-      toast('The crystal glows: ' + k + ' of ' + S.length + ' statues here stand in their final place.');
+      shootStars(a.f, k, S.length);
     } else if (a.t === 'held') {
       toast('The ' + C.wrapper(L, st.pos, a.s).name + ' ivy holds ' + L.statues[a.s].name + ' fast.' + (L.toolCols.includes(0) ? ' The hoe can cut it back.' : ''));
     } else if (a.t === 'toolno') {
@@ -2504,11 +2554,13 @@
     } else if (a.t === 'bed') {
       toast('A flowerbed. It wants a watering can or a hoe in your hand.');
     } else if ((a.t === 'winch' || a.t === 'spin') && !a.res) {
+      turnWheel(a.f, false);
       toast(a.t === 'winch' ? 'The winch strains, but nothing on its rope can move.' : 'The table will not turn: it is empty, or a pillar is in the way.');
     } else if (a.t === 'lever' && a.f.kind === 'pillar' && !a.res) {
       toast('The lever is stuck. A statue stands on a sunken pillar.');
     } else {
       // Everything else changes the garden. A guest asks the host to do it.
+      if (a.t === 'winch' || a.t === 'spin') turnWheel(a.f, true);
       if (a.t === 'unlock') toast('The ' + C.KEY_NAMES[a.g.key] + ' key turns. The gate sinks away.');
       else if (a.t === 'lever' && a.f.kind === 'gate') {
         const n = L.gates.filter((g) => g.kind === 'lever' && g.lever === a.f.lever).length;
@@ -4168,7 +4220,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { readSign, get ring() { return ring; }, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
+  window.__rg = { readSign, get stars() { return lastStars; }, get fixtureMesh() { return fixtureMesh; }, get gateMesh() { return gateMesh; }, get ring() { return ring; }, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
