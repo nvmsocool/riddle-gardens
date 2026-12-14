@@ -412,6 +412,35 @@ const TESTS = {
     w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd', bubbles: true }));
     w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'd', bubbles: true }));
     if (!card.hidden) throw new Error('the sign stayed open after a key');
+    // Facing the sign, a quick tap or the action key puts the card away and does not read the sign again.
+    const L = r.level, W = L.W, T = w.Core.T;
+    const near = L.fixtures.find((f) => f.type === 'sign' && !f.stone && L.cells[f.cell + W] === T.PATH && !L.gateAt[f.cell + W]);
+    if (!near) throw new Error('no sign with a path to its south: pick another seed for the test');
+    r.pl.x = near.cell % W; r.pl.z = Math.floor(near.cell / W) + 1;
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'w' }));
+    await wait(350);
+    w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'w' }));
+    await wait(150);
+    const view = d.getElementById('view');
+    for (const how of ['tap', 'key']) {
+      card.hidden = true;
+      r.interact();
+      if (card.hidden) throw new Error('the gardener is not facing the sign');
+      await wait(600);
+      if (how === 'tap') {
+        view.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, pointerId: 9, clientX: 50, clientY: 50 }));
+        view.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true, pointerId: 9, clientX: 50, clientY: 50 }));
+      } else {
+        w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      }
+      if (!card.hidden) throw new Error('the sign came back after a quick ' + how + ' to put it away');
+      // The next tap does read it again.
+      view.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, pointerId: 10, clientX: 50, clientY: 50 }));
+      view.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true, pointerId: 10, clientX: 50, clientY: 50 }));
+      if (card.hidden) throw new Error('a tap on the sign after the ' + how + ' did not read it');
+    }
+    card.hidden = true;
     log('  sign: ' + txt);
   },
   // Every garden takes one of the hand-made palettes and a mood (hour and weather), the same ones each time
