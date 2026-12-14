@@ -455,18 +455,21 @@
       for (const sx of [-1, 1]) { const roof = box(0.44, 0.05, 0.16, 0x7a5a36, sx * 0.19, 0.86, 0); roof.rotation.z = -sx * 0.3; g.add(roof); }
       const sp = sprite('❓', 0.5); sp.position.y = 1.08; g.add(sp); g.userData.icon = sp;
     } else if (f.type === 'plaque') {
-      // A stone lectern with an open book on its slanted top.
-      g.add(box(0.5, 0.08, 0.36, 0x8e969a, 0, 0.04, 0));
-      g.add(box(0.3, 0.4, 0.22, 0xa4acb0, 0, 0.28, 0));
-      const desk = new THREE.Group();
-      desk.add(box(0.62, 0.06, 0.44, 0xb4bcc0, 0, 0, 0));
-      desk.add(box(0.54, 0.03, 0.36, 0x4f6fb0, 0, 0.045, 0));
+      // A name plaque: a brass plate on a low stone plinth, tilted up towards the reader, with one
+      // engraved line for the name, a flourish under it and a rivet in each corner.
+      g.add(box(0.56, 0.08, 0.34, 0x8e969a, 0, 0.04, 0));
+      g.add(box(0.44, 0.26, 0.24, 0xa4acb0, 0, 0.21, 0));
+      const plate = new THREE.Group();
+      plate.add(box(0.7, 0.05, 0.4, 0x6b4a2b, 0, 0, 0));            // dark wooden back
+      plate.add(box(0.62, 0.03, 0.32, 0xd9a93c, 0, 0.035, 0));       // brass plate
+      plate.add(box(0.56, 0.012, 0.26, 0xf0c95a, 0, 0.052, 0));      // polished face
+      plate.add(box(0.4, 0.012, 0.055, 0x5a3d14, 0, 0.062, -0.035)); // the name
+      plate.add(box(0.2, 0.012, 0.022, 0x5a3d14, 0, 0.062, 0.055));  // flourish
       for (const sx of [-1, 1]) {
-        const page = box(0.25, 0.035, 0.32, 0xf7f3e6, sx * 0.13, 0.07, 0); page.rotation.z = sx * 0.12; desk.add(page);
-        for (let i = 0; i < 3; i++) desk.add(box(0.17, 0.012, 0.02, 0x8a8576, sx * 0.13, 0.092, -0.09 + i * 0.08));
+        plate.add(ball(0.016, 0x5a3d14, sx * 0.125, 0.066, 0.055));
+        for (const sz of [-1, 1]) plate.add(ball(0.024, 0xfff0b0, sx * 0.275, 0.05, sz * 0.125));
       }
-      desk.add(box(0.03, 0.02, 0.2, 0xd9694a, 0.02, 0.085, 0.14));
-      desk.position.y = 0.56; desk.rotation.x = 0.55; g.add(desk);
+      plate.position.y = 0.42; plate.rotation.x = 0.7; g.add(plate);
     } else if (f.type === 'bell') {
       // A bronze bell hung from a post.
       g.add(cyl(0.05, 0.065, 1.0, 0x7a5a36, -0.22, 0.5, 0, 8));
