@@ -3918,7 +3918,7 @@
         $('joinRetry').onclick = () => { location.reload(); };
         return;
       }
-      showDialog('Garden #' + seedId, '<p class="saying">' + trail(zenSaying(seedId)) + '</p>', null, true);
+      showDialog('', '<p class="saying">' + trail(zenSaying(seedId)) + '</p>', null, true);
     }, () => { /* a newer garden was asked for */ });
   }
 

@@ -151,7 +151,10 @@
     max-width: 520px; margin: 0 auto;
   }
   /* A card with no button: touches pass through it to the garden. */
-  #dialog.light { pointer-events: none !important; }
+  #dialog.light { pointer-events: none !important; padding: 20px; }
+  /* Whatever it holds sits in the middle of the card: a lone name is centred both ways. */
+  #dialog.light h2 { margin: 0; text-align: center; }
+  #dialog.light .saying { margin: 0; padding: 0; }
   #notes {
     position: fixed; left: var(--gutter-l); right: var(--gutter-r); top: calc(env(safe-area-inset-top, 0px) + 66px);
     max-height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 86px);

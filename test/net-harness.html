@@ -259,6 +259,11 @@ const TESTS = {
     const card = d.getElementById('dialog'), name = L.rooms[lect.room].name + ' Garden';
     if (card.hidden || card.innerText.trim() !== name) throw new Error('the lectern shows "' + card.innerText.trim() + '", not just "' + name + '"');
     if (!d.getElementById('dialogBtn').hidden) throw new Error('the lectern card has a button');
+    const cb = card.getBoundingClientRect(), range = d.createRange();
+    range.selectNodeContents(d.getElementById('dialogTitle'));
+    const nb = range.getBoundingClientRect();
+    const offX = (nb.left + nb.right) / 2 - (cb.left + cb.right) / 2, offY = (nb.top + nb.bottom) / 2 - (cb.top + cb.bottom) / 2;
+    if (Math.abs(offX) > 2 || Math.abs(offY) > 2) throw new Error('the name sits ' + offX.toFixed(1) + ' px right and ' + offY.toFixed(1) + ' px below the middle of its card');
     w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'x' })); w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'x' }));
     if (!card.hidden) throw new Error('the lectern card stayed open after a key');
     // The bell with nothing to take back, a bed with empty hands, then with the hoe and with a can.
@@ -393,6 +398,7 @@ const TESTS = {
       if (!d.getElementById('dialogBtn').hidden) throw new Error(what + ' has a button');
     };
     plain('the greeting');
+    if (/#|\d/.test(card.innerText)) throw new Error('the greeting shows the seed: "' + card.innerText.trim() + '"');
     if (!/[^.]\.\.\.$/.test(card.querySelector('.saying').textContent)) throw new Error('the greeting does not end in three dots: "' + card.querySelector('.saying').textContent + '"');
     await wait(600);
     touch('the greeting');
