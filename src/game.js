@@ -2449,7 +2449,7 @@
     const c = L.clues[f.clue];
     refresh();
     // Whether the clue holds right now is a small mark in the corner of the card, not a sentence.
-    showDialog('', '<p class="clue marked">' + c.text + '</p><span class="mark ' + (truths[f.clue] ? 'yes' : 'no') + '" role="img" aria-label="' +
+    showDialog('', '<p class="clue marked">' + trail(c.text) + '</p><span class="mark ' + (truths[f.clue] ? 'yes' : 'no') + '" role="img" aria-label="' +
       (truths[f.clue] ? 'True right now' : 'Not true yet') + '">' + (truths[f.clue] ? '✓' : '✗') + '</span>', null, true);
   }
   // A sign opens by itself for a gardener who stands beside it for a second and a half.
@@ -3551,6 +3551,8 @@
   }
   // A light card (a sign, the greeting) has no button. The next touch or key anywhere puts it
   // away and goes on to do what it would have done without the card: start a walk, press a tool.
+  // A card without a button ends in three dots: there is more, and a touch goes on.
+  const trail = (s) => s.replace(/[.!?…\s]+$/, '') + '...';
   function showDialog(title, html, button, light) {
     $('dialogTitle').textContent = title;
     $('dialogTitle').hidden = !title;
@@ -3770,7 +3772,7 @@
         $('joinRetry').onclick = () => { location.reload(); };
         return;
       }
-      showDialog('Garden #' + seedId, '<p class="saying">' + zenSaying(seedId) + '</p>', null, true);
+      showDialog('Garden #' + seedId, '<p class="saying">' + trail(zenSaying(seedId)) + '</p>', null, true);
     }, () => { /* a newer garden was asked for */ });
   }
 

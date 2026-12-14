@@ -241,6 +241,7 @@ const TESTS = {
       if (!d.getElementById('dialogBtn').hidden) throw new Error(what + ' has a button');
     };
     plain('the greeting');
+    if (!/[^.]\.\.\.$/.test(card.querySelector('.saying').textContent)) throw new Error('the greeting does not end in three dots: "' + card.querySelector('.saying').textContent + '"');
     await wait(600);
     touch('the greeting');
     const sign = r.level.fixtures.find((f) => f.type === 'sign' && !f.stone);
@@ -252,7 +253,7 @@ const TESTS = {
     if (cb.right - mb.right > 30 || cb.bottom - mb.bottom > 30 || mb.right > cb.right || mb.bottom > cb.bottom) throw new Error('the mark is not in the bottom right corner of the sign');
     mark.remove();
     const txt = card.innerText.trim();
-    if (txt !== r.level.clues[sign.clue].text) throw new Error('the sign says more than its clue: "' + txt + '"');
+    if (txt !== r.level.clues[sign.clue].text.replace(/\.$/, '...')) throw new Error('the sign says more than its clue: "' + txt + '"');
     await wait(600);
     touch('the sign');
     r.readSign(sign);
