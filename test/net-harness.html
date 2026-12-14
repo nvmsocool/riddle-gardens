@@ -221,6 +221,74 @@ const TESTS = {
     await turn(W, 'too early');
     await turn(-W, 'too late');
   },
+  // Using a thing never brings up a sentence. Each use leaves the name of its show, and the lectern
+  // gives the plot's name and nothing else.
+  async silent() {
+    clear();
+    const h = await open('net-test.html#garden-4354-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h), L = r.level, W = L.W, w = h.contentWindow, d = w.document, toast = d.getElementById('toast'), T = w.Core.T;
+    const seen = [];
+    // hold: how long the key is held to turn the gardener. Short for a thing that can be walked onto.
+    const use = async (c, kinds, want, hold) => {
+      await until(() => !r.busy(), 3000, 'the garden to come to rest');
+      for (const [dd, key] of [[W, 'w'], [-W, 's'], [1, 'a'], [-1, 'd']]) {
+        const t = L.cells[c + dd];
+        if (t !== T.PATH && t !== T.FLOOR && t !== T.DOOR) continue;
+        r.pl.x = (c + dd) % W; r.pl.z = Math.floor((c + dd) / W);
+        w.dispatchEvent(new w.KeyboardEvent('keydown', { key }));
+        await wait(hold || 300);
+        w.dispatchEvent(new w.KeyboardEvent('keyup', { key }));
+        await wait(120);
+        const a = r.probe();
+        if (!a || a.c !== c || !kinds.includes(a.t)) continue;
+        toast.hidden = true; r.shown.length = 0;
+        r.interact();
+        if (!toast.hidden) throw new Error(want + ' answers in words: "' + toast.textContent + '"');
+        if (want && r.shown[r.shown.length - 1] !== want) throw new Error('expected the show "' + want + '", got ' + JSON.stringify(r.shown));
+        seen.push(want || kinds[0]);
+        return a;
+      }
+      throw new Error('the gardener cannot use the thing for "' + (want || kinds[0]) + '" (probe says ' + JSON.stringify((r.probe() || {}).t) + '): pick another seed for the test');
+    };
+    const fix = (type, kind) => L.fixtures.find((f) => f.type === type && (!kind || f.kind === kind));
+    // The lectern.
+    const lect = fix('plaque');
+    await use(lect.cell, ['plaque'], '');
+    const card = d.getElementById('dialog'), name = L.rooms[lect.room].name + ' Garden';
+    if (card.hidden || card.innerText.trim() !== name) throw new Error('the lectern shows "' + card.innerText.trim() + '", not just "' + name + '"');
+    if (!d.getElementById('dialogBtn').hidden) throw new Error('the lectern card has a button');
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'x' })); w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'x' }));
+    if (!card.hidden) throw new Error('the lectern card stayed open after a key');
+    // The bell with nothing to take back, a bed with empty hands, then with the hoe and with a can.
+    const room = L.rooms.findIndex((x) => x.beds.some((b) => b.start === 0)), bed = L.rooms[room].beds.find((b) => b.start === 0);
+    const bell = L.fixtures.find((f) => f.type === 'bell' && f.room === room);
+    await use(bell.cell, ['bell'], 'bell-empty');
+    await use(bed.c, ['bed'], 'bed-notool', 70);
+    r.give('tool', L.tools.find((t) => t.col === 0).id);
+    await use(bed.c, ['toolno'], 'bed-bare', 70);
+    r.give('tool', L.tools.find((t) => t.col > 0).id);
+    await use(bed.c, ['tool'], 'bed-water', 70);
+    await use(bell.cell, ['bell'], 'bell');
+    // Levers, and a key in its gate.
+    await use(fix('lever', 'gate').cell, ['lever'], 'lever-gate');
+    const pl = fix('lever', 'pillar');
+    await use(pl.cell, ['lever'], '');
+    if (!['lever-pillar', 'lever-no'].includes(r.shown[r.shown.length - 1])) throw new Error('the pillar lever showed ' + JSON.stringify(r.shown));
+    const gt = L.gates.find((g) => g.kind === 'key' && !w.Core.gateOpen(g, r.state.opened, r.state.bits));
+    r.give('key', gt.key);
+    await use(gt.c, ['unlock'], 'unlock');
+    // A quick tap on the slot makes it swell; it says nothing.
+    r.give('tool', L.tools[0].id);
+    toast.hidden = true;
+    const slot = d.querySelector('#belt button.on');
+    slot.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, pointerId: 3 }));
+    slot.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true, pointerId: 3 }));
+    if (!toast.hidden) throw new Error('a tap on the slot answers in words: "' + toast.textContent + '"');
+    if (!d.getElementById('belt').classList.contains('nudge')) throw new Error('a tap on the slot did not make it swell');
+    log('  silent: ' + seen.filter(Boolean).join(', '));
+  },
   // Things answer with a show, not a sentence: the crystal throws one star for each statue of its plot,
   // green for a statue in its final place and grey for the rest; a shut gate rattles; a wheel turns.
   async shows() {

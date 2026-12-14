@@ -76,6 +76,8 @@
   #belt button { width: 62px; height: 62px; font-size: 1.6rem; touch-action: none; -webkit-touch-callout: none; }
   #belt button.on { border-color: var(--paper); opacity: 1; transition: box-shadow 0.5s linear, transform 0.5s linear; }
   #belt button.on.press { box-shadow: 0 0 0 7px var(--sun), 0 3px 0 rgba(47, 93, 58, 0.35); transform: scale(0.9); }
+  #belt.nudge button.on { animation: nudge 0.6s ease-in-out 2; }
+  @keyframes nudge { 50% { box-shadow: 0 0 0 7px var(--sun), 0 3px 0 rgba(47, 93, 58, 0.35); transform: scale(0.9); } }
   #belt button.empty { background: rgba(253, 247, 230, 0.18); border: 3px dashed rgba(253, 247, 230, 0.8); box-shadow: none; opacity: 0.8; }
   .tools button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(47, 93, 58, 0.35); }
 
@@ -2518,7 +2520,7 @@
       const loop = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.014, 6, 10), mat(0x4a4038));
       loop.position.y = 0.03; bell.add(loop);
       bell.add(ball(0.045, 0x4a4038, 0, -0.37, 0));
-      bell.position.set(0.1, 0.86, 0); bell.rotation.z = 0.12; g.add(bell);
+      bell.position.set(0.1, 0.86, 0); bell.rotation.z = 0.12; g.add(bell); g.userData.bell = bell;
     } else if (f.type === 'lever') {
       const col = f.kind === 'gate' ? LEVER_HEX[f.lever] : PILLAR_HEX;
       g.add(box(0.64, 0.06, 0.64, tint(col, -0.14), 0, 0.03, 0));
@@ -2958,7 +2960,7 @@
     const ctx = myCtx();
     if (ctx.item < 0) return;
     const under = itemAt(ctx.pc);
-    if (under < 0 && !canLie(ctx.pc)) { toast('Not here. Things can only be put down on a path.'); return; }
+    if (under < 0 && !canLie(ctx.pc)) { note('nodrop'); flashCell(ctx.pc, BAD_HEX, false); return; }
     if (net.role === 'guest') { sendReq({ k: 'drop', pc: ctx.pc }); return; }
     exec(under >= 0 ? { t: 'take', i: under, c: ctx.pc } : { t: 'drop', c: ctx.pc }, ctx, true);
   }
@@ -4487,7 +4489,73 @@
 
   // ---------- what a thing does when it is used ----------
   // A show that changes nothing in the garden. If the garden is redrawn half way, it is put away at once.
-  function show(dur, fn, done) { anims.push({ t: 0, dur, fn, done, fx: true }); }
+  // Most shows play on while the gardener does the next thing. One that moves a statue about holds
+  // the garden still until it is over (hold), so that the statue is not moved from under it.
+  function show(dur, fn, done, hold) { anims.push({ t: 0, dur, fn, done, fx: true, hold: !!hold }); }
+  const busy = () => anims.some((a) => !a.fx || a.hold);
+  // Every show leaves its name here, newest last, so that a test can ask what was shown.
+  const shown = [];
+  const note = (k) => { shown.push(k); if (shown.length > 60) shown.shift(); };
+  let heldDip = 0, slotTaught = false;
+  const BAD_HEX = 0xff5a4a, HINT_HEX = 0xffffff, DUST_HEX = 0xd8ccb0, WATER_HEX = 0x6fc3ff, SOIL_HEX = 0x5d4126;
+  // A block of light over one tile that blinks and fades: this is the thing in the way.
+  function flashCell(c, hex, tall) {
+    const top = topOf(c), h = tall ? Math.max(1, top + 0.15) : 0.07;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.96, h, 0.96), new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0, depthWrite: false }));
+    m.position.set(cellX(c), tall ? h / 2 : top + 0.07, cellY(c)); m.renderOrder = 15;
+    world.add(m);
+    show(0.5, (k) => { m.material.opacity = 0.6 * (1 - k) * (0.55 + 0.45 * Math.cos(k * Math.PI * 4)); }, () => { world.remove(m); m.geometry.dispose(); m.material.dispose(); });
+  }
+  const wiggle = (mesh) => { const bx = mesh.position.x; show(0.22, (k) => { mesh.position.x = bx + Math.sin(k * Math.PI * 4) * 0.04; }, () => { mesh.position.x = bx; }, true); };
+  const hop = (mesh) => show(0.32, (k) => { mesh.position.y = Math.sin(k * Math.PI) * 0.28; }, () => { mesh.position.y = 0; }, true);
+  const squeeze = (mesh) => show(0.4, (k) => { const s = 1 - Math.sin(k * Math.PI) * 0.1 * (0.6 + 0.4 * Math.cos(k * Math.PI * 6)); mesh.scale.set(s, 1, s); }, () => { mesh.scale.set(1, 1, 1); }, true);
+  // Small things flung about: water drops, dust, clods of soil, leaves, a picture that floats up.
+  function drops(c, off) {
+    for (let i = 0; i < 9; i++) spawn('ball', WATER_HEX, cellX(c) + rnd(-0.3, 0.3), rnd(0.9, 1.4), cellY(c) + rnd(-0.3, 0.3), off ? rnd(-1.6, 1.6) : 0, off ? 1.2 : 0, off ? rnd(-1.6, 1.6) : 0, rnd(0.04, 0.07), off ? 0.7 : 0.5, 9);
+  }
+  function dust(c, n) {
+    for (let i = 0; i < (n || 6); i++) spawn('ball', DUST_HEX, cellX(c) + rnd(-0.3, 0.3), topOf(c) + rnd(0.05, 0.2), cellY(c) + rnd(-0.3, 0.3), rnd(-0.4, 0.4), rnd(0.4, 0.9), rnd(-0.4, 0.4), rnd(0.07, 0.13), rnd(0.45, 0.7), 0);
+  }
+  function chips(c, hex, n, y) {
+    for (let i = 0; i < n; i++) spawn('chip', hex, cellX(c) + rnd(-0.3, 0.3), (y || 0.15) + rnd(0, 0.3), cellY(c) + rnd(-0.3, 0.3), rnd(-1.4, 1.4), rnd(1.6, 3.2), rnd(-1.4, 1.4), rnd(0.06, 0.1), rnd(0.6, 0.9), 8);
+  }
+  const floatIcon = (icon, x, y, z) => spawn('emoji', icon, x, y, z, 0, 0.35, 0, 0.5, 1.2, 0);
+  // A picture or a spark that flies in an arc from one place to another.
+  function arc(obj, from, to, dur, lift, shrink) {
+    world.add(obj);
+    const s0 = obj.scale.x;
+    show(dur, (k) => {
+      obj.position.set(from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k + Math.sin(k * Math.PI) * lift, from[2] + (to[2] - from[2]) * k);
+      if (shrink) { const s = s0 * (1 - 0.6 * k * k); obj.scale.set(s, s, obj.isSprite ? 1 : s); }
+    }, () => { world.remove(obj); });
+  }
+  const iconOf = (i) => { const it = items[i]; return it.kind === 'key' ? '🔑' : it.kind === 'tool' ? (L.tools[it.ref].col ? '💧' : '⛏️') : it.kind === 'shears' ? '✂️' : TOYS[toyKind].icon; };
+  const hand = () => [pl.x, 1.5, pl.z], ground = (c) => [cellX(c), 0.4, cellY(c)];
+  function spark(from, to, hex) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), new THREE.MeshBasicMaterial({ color: hex, depthTest: false }));
+    m.renderOrder = 20;
+    arc(m, from, to, Math.min(1.4, 0.5 + Math.hypot(to[0] - from[0], to[2] - from[2]) * 0.05), 1.6, false);
+  }
+  // The bell swings on its hook; a ring of light runs out over the plot it has put back.
+  function swingBell(f, big) {
+    const b = fixtureMesh[f.id].userData.bell;
+    if (b) show(big ? 0.9 : 0.35, (k) => { b.rotation.z = 0.12 + Math.sin(k * Math.PI * (big ? 4 : 2)) * (big ? 0.5 : 0.16) * (1 - k); }, () => { b.rotation.z = 0.12; });
+  }
+  function ringLight(r) {
+    const room = L.rooms[r], W = L.W, a = room.y0 * W + room.x0, b = (room.y0 + room.h - 1) * W + room.x0 + room.w - 1;
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 56), new THREE.MeshBasicMaterial({ color: 0xfff0a8, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+    m.rotation.x = -Math.PI / 2; m.position.set((cellX(a) + cellX(b)) / 2, 0.14, (cellY(a) + cellY(b)) / 2); m.renderOrder = 15;
+    world.add(m);
+    const far = Math.hypot(room.w, room.h) / 2 + 0.6;
+    show(0.8, (k) => { const s = 0.3 + (far - 0.3) * k * (2 - k); m.scale.set(s, s, 1); m.material.opacity = 0.85 * (1 - k * k); }, () => { world.remove(m); m.geometry.dispose(); m.material.dispose(); });
+  }
+  // The slot swells twice: hold it down to put the thing down.
+  function nudgeSlot() {
+    const el = $('belt');
+    el.classList.remove('nudge'); void el.offsetWidth; el.classList.add('nudge');
+    setTimeout(() => el.classList.remove('nudge'), 1400);
+  }
+  const bedAtCell = (c) => bedMesh.find((bm) => bm.b.c === c);
   // A winch or a turntable wheel goes round once when it works. When it cannot, it jerks and springs back.
   function turnWheel(f, works) {
     const g = fixtureMesh[f.id], w = g && g.userData.turn;
@@ -4569,57 +4637,95 @@
     if (!L || $('veil').hidden === false) return;
     if (!$('dialog').hidden) { closeDialog(); return; }
     if (!$('notes').hidden) { $('notes').hidden = true; return; }
-    if (won || anims.length || net.pending) return;
+    if (won || busy() || net.pending) return;
     const ctx = myCtx(), a = probe(ctx);
-    if (!a) { if (st.held >= 0) toast('No room to set it down there.'); else if (ctx.item >= 0 && items[ctx.item].kind === 'toy') useToy(); return; }
+    if (!a) { if (st.held >= 0) { note('noroom'); const fc = ctx.pc + C.dirStep(L, ctx.face); if (fc >= 0 && fc < L.cells.length) flashCell(fc, BAD_HEX, false); show(0.3, (k) => { heldDip = Math.sin(k * Math.PI) * 0.4; }, () => { heldDip = 0; }); } else if (ctx.item >= 0 && items[ctx.item].kind === 'toy') useToy(); return; }
     // Things that only concern this gardener: reading, asking, and moves that cannot happen.
+    // None of them says a word: each one shows what happened, or what stands in the way.
     if (a.t === 'stuck') {
-      const mesh = statueMesh[a.s], bx = mesh.position.x;
-      animate(0.22, (k) => { mesh.position.x = bx + Math.sin(k * Math.PI * 4) * 0.04; }, () => { mesh.position.x = bx; });
-      toast(L.statues[a.s].name + " won't budge that way.");
+      note('stuck');
+      wiggle(statueMesh[a.s]);
+      const fc = st.pos[a.s] + C.dirStep(L, ctx.face);
+      if (fc >= 0 && fc < L.cells.length) flashCell(fc, HINT_HEX, true);
     } else if (a.t === 'locked' || a.t === 'barred') {
       rattleGate(a.g);
     } else if (a.t === 'sign') {
       readSign(a.f);
     } else if (a.t === 'plaque') {
-      showDialog(L.rooms[a.f.room].name + ' Garden', rulesHtml(a.f.room));
+      // The lectern gives the plot's name and nothing more. The rest is for the gardener to find out.
+      showDialog(L.rooms[a.f.room].name + ' Garden', '', null, true);
     } else if (a.t === 'oracle') {
       const S = L.rooms[a.f.room].statues, k = S.filter((q) => st.pos[q] === L.target[q]).length;
       shootStars(a.f, k, S.length);
     } else if (a.t === 'held') {
-      toast('The ' + C.wrapper(L, st.pos, a.s).name + ' ivy holds ' + L.statues[a.s].name + ' fast.' + (L.toolCols.includes(0) ? ' The hoe can cut it back.' : ''));
+      note('held');
+      squeeze(statueMesh[a.s]);
+      chips(st.pos[a.s], IVY_HEX[C.wrapper(L, st.pos, a.s).name], 7, 0.5);
+      if (L.toolCols.includes(0)) floatIcon('⛏️', cellX(st.pos[a.s]), 1.5, cellY(st.pos[a.s]));
     } else if (a.t === 'toolno') {
-      toast(C.occupant(st.pos, a.c) >= 0 ? 'A statue stands on this bed.' : !a.col ? 'This bed is already bare.' : 'This bed is in full bloom. Clear it with the hoe to start again.');
+      const s = C.occupant(st.pos, a.c), bm = bedAtCell(a.c);
+      if (s >= 0) { note('bed-statue'); wiggle(statueMesh[s]); }
+      else if (!a.col) { note('bed-bare'); dust(a.c, 5); }
+      else {
+        note('bed-full'); drops(a.c, true);
+        const g = bm && bm.patches[st.pos[bm.b.slot]];
+        if (g) show(0.45, (k) => { g.rotation.z = Math.sin(k * Math.PI * 6) * 0.07 * (1 - k); }, () => { g.rotation.z = 0; });
+      }
     } else if (a.t === 'bed') {
-      toast('A flowerbed. It wants a watering can or a hoe in your hand.');
+      note('bed-notool');
+      floatIcon('💧', cellX(a.c) - 0.22, 0.9, cellY(a.c)); floatIcon('⛏️', cellX(a.c) + 0.22, 0.9, cellY(a.c));
     } else if ((a.t === 'winch' || a.t === 'spin') && !a.res) {
+      note(a.t + '-no');
       turnWheel(a.f, false);
-      toast(a.t === 'winch' ? 'The winch strains, but nothing on its rope can move.' : 'The table will not turn: it is empty, or a pillar is in the way.');
+      if (a.t === 'spin') {
+        const room = L.rooms[a.f.room], cells = room.spin.cells, posts = cells.filter((c) => room.pillars.some((p) => p.c === c));
+        const empty = cells.every((c) => C.occupant(st.pos, c) < 0);
+        for (const c of (empty || !posts.length ? cells : posts)) flashCell(c, HINT_HEX, !empty && posts.length > 0);
+      }
     } else if (a.t === 'lever' && a.f.kind === 'pillar' && !a.res) {
-      toast('The lever is stuck. A statue stands on a sunken pillar.');
+      note('lever-no');
+      const lv = leverMesh.find((x) => x.f === a.f), room = L.rooms[a.f.room];
+      if (lv) lv.g.userData.arm.rotation.z += st.lever[a.f.room] ? 0.55 : -0.55;     // it strains; the frame loop springs it back
+      for (const p of room.pillars) { const s = C.occupant(st.pos, p.c); if (s >= 0) hop(statueMesh[s]); }
     } else {
       // Everything else changes the garden. A guest asks the host to do it.
       if (a.t === 'winch' || a.t === 'spin') turnWheel(a.f, true);
-      if (a.t === 'unlock') toast('The ' + C.KEY_NAMES[a.g.key] + ' key turns. The gate sinks away.');
-      else if (a.t === 'lever' && a.f.kind === 'gate') {
-        const n = L.gates.filter((g) => g.kind === 'lever' && g.lever === a.f.lever).length;
-        toast(n === 1 ? 'A ' + C.LEVER_NAMES[a.f.lever] + ' gate moves somewhere.' : n + ' ' + C.LEVER_NAMES[a.f.lever] + ' gates move at once.');
-      } else if (a.t === 'lever') toast('Stone grinds in the ' + L.rooms[a.f.room].name + ' Garden.');
-      else if (a.t === 'tool' && L.bedAt[a.c] < 0) {
-        const s = C.occupant(st.pos, a.c);
-        toast(!a.col ? (s >= 0 ? 'You cut the ivy back, and ' + L.statues[s].name + ' is free.' : 'You cut the ivy back a tile.')
-          : s >= 0 ? 'The ivy creeps up ' + L.statues[s].name + ' and wraps it tight.' : 'The ivy creeps onto the wet ground.');
+      if (a.t === 'unlock') {
+        note('unlock');
+        const key = sprite('🔑', 0.5);
+        arc(key, hand(), [cellX(a.g.c), 0.6, cellY(a.g.c)], 0.35, 0.5, true);
+        chips(a.g.c, 0xf2c84b, 6, 0.5);
+      } else if (a.t === 'lever' && a.f.kind === 'gate') {
+        note('lever-gate');
+        const from = [cellX(a.f.cell), topOf(a.f.cell) + 0.8, cellY(a.f.cell)];
+        for (const g of L.gates) if (g.kind === 'lever' && g.lever === a.f.lever) spark(from, [cellX(g.c), 0.8, cellY(g.c)], LEVER_HEX[a.f.lever]);
+      } else if (a.t === 'lever') {
+        note('lever-pillar');
+        for (const p of L.rooms[a.f.room].pillars) dust(p.c, 6);
+      } else if (a.t === 'tool' && L.bedAt[a.c] < 0) {
+        const s = C.occupant(st.pos, a.c), iv = L.rooms[L.roomOf[a.c]].ivies.find((x) => C.ivyPath(L, x, a.res.pos[x.slot]).includes(a.c) || C.ivyPath(L, x, st.pos[x.slot]).includes(a.c));
+        const hex = iv ? IVY_HEX[iv.name] : 0x4f9a4a;
+        if (a.col) { note('ivy-grow'); drops(a.c, false); chips(a.c, hex, 5, 0.1); }
+        else { note('ivy-cut'); chips(a.c, hex, 12, 0.2); if (s >= 0) hop(statueMesh[s]); }
       } else if (a.t === 'tool') {
-        const v = a.res.pos[L.bedAt[a.c]];
-        toast(!a.col ? 'The bed is bare soil again.' : v > C.SPROUT ? C.COLOUR_NAMES[v - C.SPROUT][0].toUpperCase() + C.COLOUR_NAMES[v - C.SPROUT].slice(1) + '-tipped sprouts come up. Water them again to bloom.'
-          : 'The sprouts shoot up into tall ' + C.FLOWERS[v] + '.');
+        const v = a.res.pos[L.bedAt[a.c]], bm = bedAtCell(a.c);
+        if (a.col) {
+          note('bed-water'); drops(a.c, false);
+          const g = bm && bm.patches[v];
+          if (g) show(0.45, (k) => { const e = 1 - Math.pow(1 - k, 3); g.scale.y = 0.35 + 0.65 * e + Math.sin(k * Math.PI) * 0.22; }, () => { g.scale.y = 1; });
+        } else { note('bed-hoe'); chips(a.c, SOIL_HEX, 10, 0.1); }
+      } else if (a.t === 'bell') {
+        if (net.role !== 'guest' && !roomUndo[a.f.room].length) { note('bell-empty'); swingBell(a.f, false); return; }
+        note('bell'); swingBell(a.f, true); ringLight(a.f.room);
+      } else if (a.t === 'cut') {
+        note('cut');
+        floatIcon('✂️', cellX(a.c), hedgeH + 0.3, cellY(a.c));
+      } else if (a.t === 'take') {
+        note(ctx.item >= 0 ? 'swap' : 'take');
+        arc(sprite(iconOf(a.i), 0.5), ground(a.c), hand(), 0.32, 0.7, true);
+        if (ctx.item >= 0) arc(sprite(iconOf(ctx.item), 0.5), hand(), ground(a.c), 0.32, 0.7, false);
+        if (!slotTaught) { slotTaught = true; setTimeout(nudgeSlot, 350); }
       }
-      else if (a.t === 'bell') {
-        if (net.role !== 'guest' && !roomUndo[a.f.room].length) { toast('Nothing to take back. The ' + L.rooms[a.f.room].name + ' Garden is as you found it.'); return; }
-        toast('The bell takes back the last move here.');
-      }
-      else if (a.t === 'cut') toast('Snip. The hedge is gone, and the shears are spent.');
-      else if (a.t === 'take') toast(ctx.item >= 0 ? 'You swapped ' + itemName(ctx.item) + ' for ' + itemName(a.i) + '.' : 'You took ' + itemName(a.i) + '. Hold the slot on the right to put it down.');
       if (net.role === 'guest') { sendReq({ k: 'act', pc: ctx.pc, f: ctx.face }); return; }
       pushUndo(a);
       exec(a, ctx, true);
@@ -5605,8 +5711,8 @@
           bot.walk += dt * 9; moving = true;
         }
       } else if (job) {
-        if (!anims.length) { bot.job = null; bot.cool = Math.max(bot.cool, 0.45); if (job.then) botAct(bot, job.then); }
-      } else if ((bot.cool -= dt) <= 0 && !anims.length) {
+        if (!busy()) { bot.job = null; bot.cool = Math.max(bot.cool, 0.45); if (job.then) botAct(bot, job.then); }
+      } else if ((bot.cool -= dt) <= 0 && !busy()) {
         bot.cool = 0.3;
         // A statue pushed onto the bot's tile, or a pillar risen under it: step off first.
         if (!botWalkable(botCell(bot), st.opened, st.bits, false)) {
@@ -5625,23 +5731,6 @@
   }
 
   // ---------- panels ----------
-  function rulesHtml(r) {
-    const room = L.rooms[r];
-    const mechs = Array.from(new Set(room.statues.map((s) => L.statues[s].mech)));
-    let h = '<ul class="rules">';
-    for (const m of mechs) {
-      const who = room.statues.filter((s) => L.statues[s].mech === m).map((s) => L.statues[s].emoji).join(' ');
-      h += '<li><b>' + who + '</b> ' + C.MECH[m].rule + '</li>';
-    }
-    if (room.lever) h += '<li><b>Purple pillars</b> rise and sink when you pull the purple lever, hidden somewhere among the hedges.</li>';
-    for (const g of room.gadgets) h += '<li><b>' + C.GADGET[g].name + '.</b> ' + C.GADGET[g].rule + '</li>';
-    if (L.numbers) h += '<li><b>Numbers.</b> Each statue wears a number. Some signs speak of them.</li>';
-    if (L.oracle) h += '<li><b>Crystal 🔮.</b> Ask it how many statues here already stand in their final place.</li>';
-    h += '<li>Statues never leave their garden. Ring the 🔔 on this wall to take back the last move here. Keep ringing to go all the way back.</li></ul>';
-    return h;
-  }
-  // A light card (a sign, the greeting) has no button. The next touch or key anywhere puts it
-  // away and goes on to do what it would have done without the card: start a walk, press a tool.
   // A card without a button ends in three dots: there is more, and a touch goes on.
   const trail = (s) => s.replace(/[.!?…\s]+$/, '') + '...';
   function showDialog(title, html, button, light) {
@@ -5896,14 +5985,14 @@
   };
   view.addEventListener('pointerup', endStick);
   view.addEventListener('pointercancel', endStick);
-  // The slot: hold it down for half a second to put the item down. A quick tap only says so.
+  // The slot: hold it down for half a second to put the item down. A quick tap makes the slot swell, as a hint.
   let slotTimer = 0, slotAt = 0;
   const slotUp = () => {
     if (!slotTimer) return;
     clearTimeout(slotTimer); slotTimer = 0;
     const b = $('belt').firstChild;
     if (b) b.classList.remove('press');
-    if (performance.now() - slotAt < 350) toast('Hold it down to put ' + (myItem() >= 0 ? itemName(myItem()) : 'it') + ' down.');
+    if (performance.now() - slotAt < 350) nudgeSlot();
   };
   $('belt').addEventListener('pointerdown', (e) => {
     const b = e.target.closest('button.on');
@@ -5924,9 +6013,9 @@
   }
   function ringFromAfar() {
     const r = plotHere();
-    if (!L || r < 0 || won || anims.length || net.pending || !$('veil').hidden) return;
-    if (net.role !== 'guest' && !roomUndo[r].length) { toast('Nothing to take back. The ' + L.rooms[r].name + ' Garden is as you found it.'); return; }
+    if (!L || r < 0 || won || busy() || net.pending || !$('veil').hidden) return;
     const f = L.fixtures.find((x) => x.type === 'bell' && x.room === r), door = L.rooms[r].doorCell;
+    if (net.role !== 'guest' && !roomUndo[r].length) { note('bell-empty'); swingBell(f, false); return; }
     if (net.role === 'guest') {
       // The host checks a request against a tile beside the bell, so ask from there.
       const stand = [f.cell - L.W, f.cell + 1, f.cell + L.W, f.cell - 1].find((q) => L.cells[q] === T.FLOOR);
@@ -5934,7 +6023,7 @@
       sendReq({ k: 'act', pc: stand, f: dirTo(stand, f.cell) });
     } else exec({ t: 'bell', f }, myCtx(), true);
     pl.x = cellX(door); pl.z = cellY(door);
-    toast('The bell takes back the last move here, and you are back at the gate.');
+    note('bell'); swingBell(f, true); ringLight(r);
   }
   $('ring').addEventListener('click', ringFromAfar);
   $('book').addEventListener('click', () => { if ($('notes').hidden) showNotes(); else $('notes').hidden = true; });
@@ -6173,7 +6262,7 @@
     paint(playerMesh, myColor());
     playerMesh.position.set(pl.x, 0, pl.z);
     pose(playerMesh, pl.ang, pl.walk, !!(vx || vy), dt, now);
-    if (st.held >= 0) statueMesh[st.held].position.set(pl.x, 1.0, pl.z);
+    if (st.held >= 0) statueMesh[st.held].position.set(pl.x, 1.0 - heldDip, pl.z);
     netFrame(now, dt);
     botFrame(dt, now);
     stepParts(dt);
@@ -6259,7 +6348,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { readSign, get stars() { return lastStars; }, get fixtureMesh() { return fixtureMesh; }, get gateMesh() { return gateMesh; }, get ring() { return ring; }, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
+  window.__rg = { readSign, shown, nudgeSlot, busy, get stars() { return lastStars; }, get fixtureMesh() { return fixtureMesh; }, get gateMesh() { return gateMesh; }, get ring() { return ring; }, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {

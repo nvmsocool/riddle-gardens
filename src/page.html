@@ -76,6 +76,8 @@
   #belt button { width: 62px; height: 62px; font-size: 1.6rem; touch-action: none; -webkit-touch-callout: none; }
   #belt button.on { border-color: var(--paper); opacity: 1; transition: box-shadow 0.5s linear, transform 0.5s linear; }
   #belt button.on.press { box-shadow: 0 0 0 7px var(--sun), 0 3px 0 rgba(47, 93, 58, 0.35); transform: scale(0.9); }
+  #belt.nudge button.on { animation: nudge 0.6s ease-in-out 2; }
+  @keyframes nudge { 50% { box-shadow: 0 0 0 7px var(--sun), 0 3px 0 rgba(47, 93, 58, 0.35); transform: scale(0.9); } }
   #belt button.empty { background: rgba(253, 247, 230, 0.18); border: 3px dashed rgba(253, 247, 230, 0.8); box-shadow: none; opacity: 0.8; }
   .tools button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(47, 93, 58, 0.35); }
 
