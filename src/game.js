@@ -2448,9 +2448,9 @@
     readSigns.add(f.id);
     const c = L.clues[f.clue];
     refresh();
-    showDialog(f.stone ? 'Carving on a rock' : f.cross ? 'Sign about two gardens' : 'Sign about the ' + L.rooms[c.rooms[0]].name + ' Garden',
-      '<p class="clue">' + c.text + '</p><p class="state ' + (truths[f.clue] ? 'yes' : 'no') + '">' +
-      (truths[f.clue] ? 'True right now.' : 'Not true yet.') + '</p>');
+    // Whether the clue holds right now is a small mark in the corner of the card, not a sentence.
+    showDialog('', '<p class="clue marked">' + c.text + '</p><span class="mark ' + (truths[f.clue] ? 'yes' : 'no') + '" role="img" aria-label="' +
+      (truths[f.clue] ? 'True right now' : 'Not true yet') + '">' + (truths[f.clue] ? '✓' : '✗') + '</span>', null, true);
   }
   // A sign opens by itself for a gardener who stands beside it for a second and a half.
   // One they have read before waits until they stand still, so it does not get in the way of work.
@@ -3549,10 +3549,16 @@
     h += '<li>Statues never leave their garden. Ring the 🔔 on this wall to take back the last move here. Keep ringing to go all the way back.</li></ul>';
     return h;
   }
-  function showDialog(title, html, button) {
+  // A light card (a sign, the greeting) has no button. The next touch or key anywhere puts it
+  // away and goes on to do what it would have done without the card: start a walk, press a tool.
+  function showDialog(title, html, button, light) {
     $('dialogTitle').textContent = title;
+    $('dialogTitle').hidden = !title;
     $('dialogBody').innerHTML = html;
     $('dialogBtn').textContent = button || 'Close';
+    $('dialogBtn').hidden = !!light;
+    dialogLight = !!light;
+    $('dialog').classList.toggle('light', dialogLight);
     $('dialogBack').hidden = true;
     $('dialogStay').hidden = true;
     // The tap that opened this card must not also press a button that appears under the finger.
@@ -3562,7 +3568,10 @@
     dialogGuard = setTimeout(() => { card.style.pointerEvents = ''; }, 450);
     card.hidden = false;
   }
-  let dialogAction = null, dialogGuard = 0;
+  let dialogAction = null, dialogGuard = 0, dialogLight = false;
+  const dropLight = () => { if (dialogLight && !$('dialog').hidden) closeDialog(); };
+  window.addEventListener('pointerdown', dropLight, true);
+  window.addEventListener('keydown', (e) => { if (!e.repeat && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) dropLight(); }, true);
   function closeDialog() {
     $('dialog').hidden = true;
     const fn = dialogAction; dialogAction = null;
@@ -3582,7 +3591,7 @@
         for (const f of got) {
           const c = L.clues[f.clue];
           h += '<li class="' + (truths[f.clue] ? 'yes' : 'no') + '"><span>' + (truths[f.clue] ? '✓' : '·') + '</span>' +
-            '<div><small>' + c.rooms.map((r) => L.rooms[r].name).join(' and ') + '</small>' + c.text + '</div></li>';
+            '<div>' + c.text + '</div></li>';
         }
         h += '</ul>';
       }
@@ -3761,7 +3770,7 @@
         $('joinRetry').onclick = () => { location.reload(); };
         return;
       }
-      showDialog('Garden #' + seedId, '<p class="saying">' + zenSaying(seedId) + '</p>', 'Step in');
+      showDialog('Garden #' + seedId, '<p class="saying">' + zenSaying(seedId) + '</p>', null, true);
     }, () => { /* a newer garden was asked for */ });
   }
 
@@ -4155,7 +4164,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
+  window.__rg = { readSign, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {

@@ -481,14 +481,23 @@
     }
     return false;
   }
-  function statueLabel(L, s, withRoom) {
+  function statueLabel(L, s) {
     const st = L.statues[s];
-    return st.emoji + ' ' + st.name + (withRoom ? ' (' + L.rooms[st.room].name + ')' : '');
+    return st.emoji + ' ' + st.name;
   }
   function clueText(L, c) {
-    const A = c.a !== undefined ? statueLabel(L, c.a, c.cross) : '';
-    const B = c.b !== undefined ? statueLabel(L, c.b, c.cross) : '';
-    const G = c.room !== undefined && c.a === undefined ? 'the ' + L.rooms[c.room].name + ' Garden' : '';
+    // A sign names a garden only where the reader could not tell which one it means. Every animal
+    // and every ivy colour is found once on the grounds, so a clue about one of those needs no name.
+    // A clue about a whole garden needs one, unless it speaks of plants that only one garden has.
+    const A = c.a !== undefined ? statueLabel(L, c.a) : '';
+    const B = c.b !== undefined ? statueLabel(L, c.b) : '';
+    const bedRooms = L.rooms.filter((x) => x.beds.length).length, ivyRooms = L.rooms.filter((x) => x.ivies.length).length;
+    const named = c.room !== undefined && c.a === undefined && L.rooms.length > 1 &&
+      !(CLUE_TYPES[c.t].bed && bedRooms === 1) && !(c.t === 'wrapcount' && ivyRooms === 1);
+    const G = named ? 'the ' + L.rooms[c.room].name + ' Garden' : '';
+    const inG = named ? ' in ' + G : '', ofG = named ? ' of ' + G : '';
+    const lead = (s) => (named ? 'In ' + G + ', ' + s : s[0].toUpperCase() + s.slice(1));
+    const pair = L.rooms.length === 2;
     const IV = c.iv !== undefined ? ivyOf(L, c.iv).name + ' ivy' : '';
     const many = (k, one, more) => (k === 0 ? 'No statue ' + one : 'Exactly ' + k + (k === 1 ? ' statue ' + one : ' statues ' + more));
     switch (c.t) {
@@ -497,23 +506,23 @@
       case 'range': return 'Looking north, east, south and west, ' + A + ' has exactly ' + c.k + (c.k === 1 ? ' empty tile' : ' empty tiles') + ' in view before a wall, rock' + (L.rooms[c.room].beds.length ? ', bloom' : '') + ' or statue blocks the way.';
       case 'ownrow': return A + ' stands in the row that matches its number, counting from the north wall.';
       case 'owncol': return A + ' stands in the line that matches its number, counting from the west wall.';
-      case 'rowcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' row from the north wall of ' + G + '.';
-      case 'colcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' line from the west wall of ' + G + '.';
+      case 'rowcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' row from the north wall' + ofG + '.';
+      case 'colcount': return many(c.k, 'stands', 'stand') + ' in the ' + ORD[c.row] + ' line from the west wall' + ofG + '.';
       case 'near8': return many(c.k, 'stands', 'stand') + ' on the 8 tiles around this rock.';
-      case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + ' in ' + G + ' ' + bedPhrase(c.col, c.k > 1) + '.';
-      case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ' of ' + G + ' ' + bedPhrase(c.col) + '.';
-      case 'bloom': return (c.k === 0 ? 'No flowerbed in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' is' : ' flowerbeds in ' + G + ' are')) + ' in bloom.';
-      case 'bedkinds': return 'The flowerbeds of ' + G + ' bloom in exactly ' + ['no', 'one colour', 'two colours', 'three colours', 'four colours'][c.k] + '.';
-      case 'blended': return (c.k === 0 ? 'No bloom in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' bloom in ' + G + ' is' : ' blooms in ' + G + ' are')) + ' a blend of two colours.';
-      case 'sprouts': return (c.k === 0 ? 'No flowerbed in ' + G + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' is' : ' flowerbeds in ' + G + ' are')) + ' left in sprouts.';
-      case 'bedhue': return 'Every bloom in ' + G + ' has ' + COLOUR_NAMES[c.col] + ' in it, and there is at least one.';
+      case 'bedcount': return (c.k === 0 ? 'No flowerbed' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' : ' flowerbeds')) + inG + ' ' + bedPhrase(c.col, c.k > 1) + '.';
+      case 'bedrow': return 'A flowerbed in the ' + ORD[c.row] + (c.axis ? ' line from the west wall' : ' row from the north wall') + ofG + ' ' + bedPhrase(c.col) + '.';
+      case 'bloom': return (c.k === 0 ? 'No flowerbed' + inG + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' + inG + ' is' : ' flowerbeds' + inG + ' are')) + ' in bloom.';
+      case 'bedkinds': return 'The flowerbeds' + ofG + ' bloom in exactly ' + ['no', 'one colour', 'two colours', 'three colours', 'four colours'][c.k] + '.';
+      case 'blended': return (c.k === 0 ? 'No bloom' + inG + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' bloom' + inG + ' is' : ' blooms' + inG + ' are')) + ' a blend of two colours.';
+      case 'sprouts': return (c.k === 0 ? 'No flowerbed' + inG + ' is' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' + inG + ' is' : ' flowerbeds' + inG + ' are')) + ' left in sprouts.';
+      case 'bedhue': return 'Every bloom' + inG + ' has ' + COLOUR_NAMES[c.col] + ' in it, and there is at least one.';
       case 'bloomsee': return 'Looking north, east, south and west, ' + A + (c.k === 0 ? ' sees no bloom.' : ' sees exactly ' + c.k + (c.k === 1 ? ' bloom.' : ' blooms.'));
-      case 'bedmatch': return (c.k === 0 ? 'No flowerbed in ' + G + ' grows' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed in ' + G + ' grows' : ' flowerbeds in ' + G + ' each grow')) +
+      case 'bedmatch': return (c.k === 0 ? 'No flowerbed' + inG + ' grows' : 'Exactly ' + c.k + (c.k === 1 ? ' flowerbed' + inG + ' grows' : ' flowerbeds' + inG + ' each grow')) +
         ' the same flower as a tile right beside it.';
-      case 'bedeven': return 'The ' + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden have the same number of flowerbeds in bloom.';
-      case 'bedshare': return (c.k ? 'Some flower colour blooms in a flowerbed of both the ' : 'Both have flowerbeds in bloom, but no flower colour blooms in both the ') + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden.';
+      case 'bedeven': return pair ? 'The two gardens have the same number of flowerbeds in bloom.' : 'The ' + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden have the same number of flowerbeds in bloom.';
+      case 'bedshare': return pair ? (c.k ? 'Some flower colour blooms in a flowerbed of both gardens.' : 'Both gardens have flowerbeds in bloom, but no flower colour blooms in both.') : (c.k ? 'Some flower colour blooms in a flowerbed of both the ' : 'Both have flowerbeds in bloom, but no flower colour blooms in both the ') + L.rooms[c.r1].name + ' Garden and the ' + L.rooms[c.r2].name + ' Garden.';
       case 'bedmore': return 'More flowerbeds are in bloom in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
-      case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed in ' + G + '.';
+      case 'onbed': return many(c.k, 'stands', 'stand') + ' on a flowerbed' + inG + '.';
       case 'bednear': return 'A flowerbed right beside ' + A + ' ' + bedPhrase(c.col) + '.';
       case 'ivylen': return c.k === 0 ? 'The ' + IV + ' has not grown at all.' : 'The ' + IV + ' has grown exactly ' + c.k + (c.k === 1 ? ' tile' : ' tiles') + ' from its root.';
       case 'ivyturn': return c.k === 0 ? 'The ' + IV + ' grows in a straight line, at least two tiles long.' : 'The ' + IV + ' turns exactly ' + (c.k === 1 ? 'once.' : c.k === 2 ? 'twice.' : c.k + ' times.');
@@ -523,18 +532,18 @@
       case 'ivyflower': return c.k === 0 ? 'The ' + IV + ' covers no flowers.' : 'The ' + IV + ' covers exactly ' + c.k + (c.k === 1 ? ' tile' : ' tiles') + ' of flowers.';
       case 'ivyrock': return 'The ' + IV + ' grows right beside a rock.';
       case 'ivylonger': return 'The ' + IV + ' has grown longer than the ' + ivyOf(L, c.iv2).name + ' ivy.';
-      case 'ivybeds': return 'The ' + IV + ' has grown over ' + (c.k > 0 ? 'more tiles than' : c.k < 0 ? 'fewer tiles than' : 'exactly as many tiles as') + ' the ' + L.rooms[c.r2].name + ' Garden has flowerbeds in bloom.';
+      case 'ivybeds': return 'The ' + IV + ' has grown over ' + (c.k > 0 ? 'more tiles than' : c.k < 0 ? 'fewer tiles than' : 'exactly as many tiles as') + (bedRooms === 1 ? ' there are flowerbeds in bloom.' : ' the ' + L.rooms[c.r2].name + ' Garden has flowerbeds in bloom.');
       case 'ivybloom': return 'The ' + IV + ' grows right beside a flowerbed in bloom.';
       case 'wrap': return 'The ' + IV + ' wraps ' + A + '.';
-      case 'wrapcount': return c.k === 0 ? 'No statue in ' + G + ' is wrapped in ivy.' : 'Exactly ' + c.k + (c.k === 1 ? ' statue in ' + G + ' is' : ' statues in ' + G + ' are') + ' wrapped in ivy.';
+      case 'wrapcount': return c.k === 0 ? 'No statue' + inG + ' is wrapped in ivy.' : 'Exactly ' + c.k + (c.k === 1 ? ' statue' + inG + ' is' : ' statues' + inG + ' are') + ' wrapped in ivy.';
       case 'ivynear': return A + ' stands right beside the ' + IV + ', but is not wrapped by it.';
-      case 'spread': return 'In ' + G + ', no two statues share a row or a north-to-south line.';
-      case 'apart': return 'In ' + G + ', no two statues touch, not even corner to corner.';
-      case 'group': return 'In ' + G + ', the statues all stand together, each side by side with another, in one group.';
-      case 'flsum': return 'The numbers of the statues standing among flowers in ' + G + ' add up to ' + c.k + '.';
-      case 'wallsum': return 'The numbers of the statues standing against a wall of ' + G + ' add up to ' + c.k + '.';
-      case 'tallnorth': return 'In ' + G + ', the higher a statue\'s number, the further north it stands. No two share a row.';
-      case 'tallwest': return 'In ' + G + ', the higher a statue\'s number, the further west it stands. No two share a line.';
+      case 'spread': return lead('no two statues share a row or a north-to-south line.');
+      case 'apart': return lead('no two statues touch, not even corner to corner.');
+      case 'group': return lead('the statues all stand together, each side by side with another, in one group.');
+      case 'flsum': return 'The numbers of the statues standing among flowers' + inG + ' add up to ' + c.k + '.';
+      case 'wallsum': return 'The numbers of the statues standing against a wall' + ofG + ' add up to ' + c.k + '.';
+      case 'tallnorth': return lead('the higher a statue\'s number, the further north it stands. No two share a row.');
+      case 'tallwest': return lead('the higher a statue\'s number, the further west it stands. No two share a line.');
       case 'sumfl': return 'The numbers of statues among flowers add up to more in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
       case 'adj': return A + ' stands right beside ' + B + ', side by side.';
       case 'diag': return A + ' and ' + B + ' touch corner to corner.';
@@ -550,9 +559,8 @@
       case 'wall': return A + ' stands against a garden wall.';
       case 'rock': return A + ' stands right beside a rock.';
       case 'count': {
-        const g = 'in the ' + L.rooms[c.room].name + ' Garden';
-        return c.k === 0 ? 'No statue ' + g + ' stands among flowers.'
-          : 'Exactly ' + c.k + (c.k === 1 ? ' statue ' : ' statues ') + g + (c.k === 1 ? ' stands' : ' stand') + ' among flowers.';
+        return c.k === 0 ? 'No statue' + inG + ' stands among flowers.'
+          : 'Exactly ' + c.k + (c.k === 1 ? ' statue' : ' statues') + inG + (c.k === 1 ? ' stands' : ' stand') + ' among flowers.';
       }
       case 'morefl': return 'More statues stand among flowers in the ' + L.rooms[c.r1].name + ' Garden than in the ' + L.rooms[c.r2].name + ' Garden.';
     }

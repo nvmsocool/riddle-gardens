@@ -220,6 +220,47 @@ const TESTS = {
     await turn(W, 'too early');
     await turn(-W, 'too late');
   },
+  // The greeting and the signs are cards without a button or a heading about a garden. A touch that
+  // lands on the card itself goes through to the garden: the card closes and the walk starts.
+  async cards() {
+    clear();
+    const h = await open('net-test.html#garden-4242-2');
+    await until(() => ready(h), 30000, 'the garden');
+    const w = h.contentWindow, d = w.document, r = rg(h), card = d.getElementById('dialog');
+    const touch = (what) => {
+      const b = card.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+      const el = d.elementFromPoint(x, y);
+      if (el !== d.getElementById('view')) throw new Error('a touch on ' + what + ' lands on <' + el.tagName.toLowerCase() + ' id="' + el.id + '">, not on the garden');
+      el.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, clientX: x, clientY: y }));
+      if (!card.hidden) throw new Error(what + ' stayed open after a touch');
+      if (d.getElementById('stick').hidden) throw new Error('the touch that closed ' + what + ' did not start a walk');
+      el.dispatchEvent(new w.PointerEvent('pointercancel', { bubbles: true, pointerId: 7 }));
+    };
+    const plain = (what) => {
+      if (card.hidden) throw new Error(what + ' did not open');
+      if (!d.getElementById('dialogBtn').hidden) throw new Error(what + ' has a button');
+    };
+    plain('the greeting');
+    await wait(600);
+    touch('the greeting');
+    const sign = r.level.fixtures.find((f) => f.type === 'sign' && !f.stone);
+    r.readSign(sign);
+    plain('the sign');
+    const mark = card.querySelector('.mark'), want = r.truths[sign.clue] ? '✓' : '✗';
+    if (!mark || mark.textContent !== want) throw new Error('the sign shows "' + (mark ? mark.textContent : 'no mark') + '" in its corner, not ' + want);
+    const cb = card.getBoundingClientRect(), mb = mark.getBoundingClientRect();
+    if (cb.right - mb.right > 30 || cb.bottom - mb.bottom > 30 || mb.right > cb.right || mb.bottom > cb.bottom) throw new Error('the mark is not in the bottom right corner of the sign');
+    mark.remove();
+    const txt = card.innerText.trim();
+    if (txt !== r.level.clues[sign.clue].text) throw new Error('the sign says more than its clue: "' + txt + '"');
+    await wait(600);
+    touch('the sign');
+    r.readSign(sign);
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+    w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'd', bubbles: true }));
+    if (!card.hidden) throw new Error('the sign stayed open after a key');
+    log('  sign: ' + txt);
+  },
   // Every garden takes one of the hand-made palettes and a mood (hour and weather), the same ones each time
   // it is grown from its seed, and throws shadows of some length.
   async looks() {

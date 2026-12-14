@@ -109,8 +109,10 @@
   .saying { font: 500 1.3rem/1.35 var(--display); color: var(--ink); text-wrap: balance; padding: 6px 0 4px; }
   .dim { color: var(--ink-soft); font-size: 0.9rem; }
   .state { font-weight: 700; }
-  .state.yes, li.yes span { color: var(--moss); }
-  .state.no { color: var(--berry); }
+  .state.yes, li.yes span, .mark.yes { color: var(--moss); }
+  .state.no, .mark.no { color: var(--berry); }
+  .card p.marked { margin: 0; padding-right: 1.5em; }
+  .mark { position: absolute; right: 14px; bottom: 9px; font: 700 1.25rem/1 var(--body, sans-serif); }
   .rules, .cluelist { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
   .rules li { line-height: 1.4; padding-left: 14px; position: relative; }
   .rules li::before { content: ""; position: absolute; left: 0; top: 0.6em; width: 6px; height: 6px; border-radius: 50%; background: var(--sun); }
@@ -146,6 +148,8 @@
     position: fixed; left: var(--gutter-l); right: var(--gutter-r); bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
     max-width: 520px; margin: 0 auto;
   }
+  /* A card with no button: touches pass through it to the garden. */
+  #dialog.light { pointer-events: none !important; }
   #notes {
     position: fixed; left: var(--gutter-l); right: var(--gutter-r); top: calc(env(safe-area-inset-top, 0px) + 66px);
     max-height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 86px);

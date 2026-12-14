@@ -87,6 +87,18 @@ for (let n = 1; n <= count; n++) {
   // Every garden has tools, plants and a clue about the plants alone.
   if (!bad && !L.toolCols.length) bad = 'no tools';
   if (!bad && !L.clues.some((c) => C.CLUE_TYPES[c.t].pure)) bad = 'no plant-only clue';
+  // A sign names a garden only where the reader could not tell which one is meant: never in a
+  // garden of one plot, never beside an animal's name, always on a clue about all the statues of
+  // one plot among several.
+  const WHOLE = ['count', 'rowcount', 'colcount', 'spread', 'apart', 'group', 'flsum', 'wallsum', 'tallnorth', 'tallwest'];
+  for (const c of L.clues) {
+    if (bad) break;
+    const says = L.rooms.filter((r) => c.text.includes(r.name + ' Garden')).length;
+    if (L.rooms.length === 1 && / Garden\b/.test(c.text)) bad = 'one plot, yet a sign names it: ' + c.text;
+    else if (/\(\w+\)/.test(c.text)) bad = 'a garden name in brackets: ' + c.text;
+    else if (c.a !== undefined && says) bad = 'a garden named beside an animal: ' + c.text;
+    else if (L.rooms.length > 1 && WHOLE.includes(c.t) && (says !== 1 || !c.text.includes(L.rooms[c.room].name + ' Garden'))) bad = 'cannot tell which garden: ' + c.text;
+  }
   for (const c of L.clues) { const d = C.CLUE_TYPES[c.t]; if (d.pure) split[plots].plant++; else if (!d.bed) split[plots].statue++; }
   split[plots].levels++;
   // Of the yes-or-no kinds this garden speaks, how many hold somewhere in its answer?
