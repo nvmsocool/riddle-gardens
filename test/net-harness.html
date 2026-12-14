@@ -220,6 +220,26 @@ const TESTS = {
     await turn(W, 'too early');
     await turn(-W, 'too late');
   },
+  // A thing the gardener can use is marked by the ring under it alone: no word floats over it.
+  async wordless() {
+    clear();
+    const h = await open('net-test.html#garden-4242-2');
+    await until(() => ready(h), 30000, 'the garden');
+    calm(h);
+    const r = rg(h), L = r.level, T = h.contentWindow.Core.T, W = L.W, w = h.contentWindow;
+    const sign = L.fixtures.find((f) => f.type === 'sign' && !f.stone && L.cells[f.cell + W] === T.PATH && !L.gateAt[f.cell + W]);
+    if (!sign) throw new Error('no sign with a path to its south: pick another seed for the test');
+    r.pl.x = sign.cell % W; r.pl.z = Math.floor(sign.cell / W) + 1;
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'w' }));
+    await wait(350);
+    w.dispatchEvent(new w.KeyboardEvent('keyup', { key: 'w' }));
+    await wait(150);
+    const a = r.probe();
+    if (!a || a.t !== 'sign') throw new Error('the gardener is not facing the sign: ' + JSON.stringify(a && a.t));
+    if (!r.ring.visible) throw new Error('no ring under the sign the gardener faces');
+    const act = w.document.getElementById('act');
+    if (!act.hidden) throw new Error('the word "' + act.textContent + '" floats over the sign');
+  },
   // The greeting and the signs are cards without a button or a heading about a garden. A touch that
   // lands on the card itself goes through to the garden: the card closes and the walk starts.
   async cards() {

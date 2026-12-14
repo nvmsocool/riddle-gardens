@@ -4123,7 +4123,9 @@
     const a = frozen || won ? null : probe();
     const btn = $('act');
     const mine = myItem(), toy = !a && !frozen && !won && mine >= 0 && items[mine].kind === 'toy' && st.held < 0;
-    const label = net.pending ? '…' : a ? a.label : toy ? TOYS[toyKind].verb : '';
+    // A thing in the world that can be used shows a ring under it and no word. A word floats only
+    // over the gardener: for a toy in hand, which has no ring, and while a shared garden answers.
+    const label = net.pending ? '…' : toy ? TOYS[toyKind].verb : '';
     if (btn.textContent !== label) btn.textContent = label;
     btn.hidden = !label || frozen;
     if (!btn.hidden) {
@@ -4166,7 +4168,7 @@
   }
   window.addEventListener('load', resize);
   // Debug handle for automated checks.
-  window.__rg = { readSign, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
+  window.__rg = { readSign, get ring() { return ring; }, get truths() { return truths; }, renderer, scene, get prints() { return prints ? { n: prints.n, mesh: prints.mesh } : { n: 0 }; }, feet, stepFeet, get level() { return L; }, get state() { return st; }, refresh, get theme() { return th; }, pl, interact, startLevel, probe, dropItem, net, onPeers, hostGame, joinGame, leaveGame, useToy, playFx, cam, spawnBot, clearBots, get bots() { return bots; }, get birds() { return birds; }, palettes: PALETTES.map((p) => p.name), moods: Object.keys(MOODS), get river() { return riverPlan; },
     get items() { return items; },
     // For tests: put an item straight into this gardener's hand.
     give(kind, ref) {
