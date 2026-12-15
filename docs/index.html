@@ -3638,22 +3638,8 @@
       gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
       g.fillStyle = gr; g.fillRect(rx, ry, rw, rh);
     };
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      if (tall(x, y)) continue;
-      const px = x * S, py = y * S;
-      if (tall(x, y - 1)) band(0, py, 0, py + d, px, py, S, d);
-      if (tall(x, y + 1)) band(0, py + S, 0, py + S - d, px, py + S - d, S, d);
-      if (tall(x - 1, y)) band(px, 0, px + d, 0, px, py, d, S);
-      if (tall(x + 1, y)) band(px + S, 0, px + S - d, 0, px + S - d, py, d, S);
-      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        if (!tall(x + dx, y + dy) || tall(x + dx, y) || tall(x, y + dy)) continue;
-        const qx = px + (dx > 0 ? S : 0), qy = py + (dy > 0 ? S : 0), gr = g.createRadialGradient(qx, qy, 0, qx, qy, d);
-        gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
-        g.fillStyle = gr; g.fillRect(px + (dx > 0 ? S - d : 0), py + (dy > 0 ? S - d : 0), d, d);
-      }
-    }
     // Wear on the paving, so the tiles stop reading as a grid: grass creeping out from the foot of the hedges
-    // and moss in patches. Painted before the shadows so that those fall over it.
+    // and moss in patches. Painted first, so that the dark band at a hedge's foot and the shadows fall over it.
     {
       const WR = C.makeRng(C.mix(L.seed, 0x3055, 9)), wf = (a, b) => a + WR.r() * (b - a);
       const gcol = new THREE.Color(th.grass), rgb = Math.round(gcol.r * 255) + ',' + Math.round(gcol.g * 255) + ',' + Math.round(gcol.b * 255);
@@ -3674,6 +3660,20 @@
           }
         }
         if (WR.r() < 0.22) dab(px + wf(0.1, 0.9) * S, py + wf(0.1, 0.9) * S, wf(0.1, 0.22) * S, wf(0.25, 0.5));
+      }
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (tall(x, y)) continue;
+      const px = x * S, py = y * S;
+      if (tall(x, y - 1)) band(0, py, 0, py + d, px, py, S, d);
+      if (tall(x, y + 1)) band(0, py + S, 0, py + S - d, px, py + S - d, S, d);
+      if (tall(x - 1, y)) band(px, 0, px + d, 0, px, py, d, S);
+      if (tall(x + 1, y)) band(px + S, 0, px + S - d, 0, px + S - d, py, d, S);
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        if (!tall(x + dx, y + dy) || tall(x + dx, y) || tall(x, y + dy)) continue;
+        const qx = px + (dx > 0 ? S : 0), qy = py + (dy > 0 ? S : 0), gr = g.createRadialGradient(qx, qy, 0, qx, qy, d);
+        gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
+        g.fillStyle = gr; g.fillRect(px + (dx > 0 ? S - d : 0), py + (dy > 0 ? S - d : 0), d, d);
       }
     }
     // Cast shadows: everything tall throws its outline along the ground, away from the sun. They are drawn
