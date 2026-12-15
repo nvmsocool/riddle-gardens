@@ -1600,30 +1600,6 @@
       gr.addColorStop(0, INK + '0.5)'); gr.addColorStop(1, INK + '0)');
       g.fillStyle = gr; g.fillRect(rx, ry, rw, rh);
     };
-    // Wear on the paving, so the tiles stop reading as a grid: grass creeping out from the foot of the hedges
-    // and moss in patches. Painted first, so that the dark band at a hedge's foot and the shadows fall over it.
-    {
-      const WR = C.makeRng(C.mix(L.seed, 0x3055, 9)), wf = (a, b) => a + WR.r() * (b - a);
-      const gcol = new THREE.Color(th.grass), rgb = Math.round(gcol.r * 255) + ',' + Math.round(gcol.g * 255) + ',' + Math.round(gcol.b * 255);
-      const dab = (qx, qy, r, a) => {
-        const gr = g.createRadialGradient(qx, qy, 0, qx, qy, r);
-        gr.addColorStop(0, 'rgba(' + rgb + ',' + a + ')'); gr.addColorStop(0.6, 'rgba(' + rgb + ',' + (a * 0.7) + ')'); gr.addColorStop(1, 'rgba(' + rgb + ',0)');
-        g.fillStyle = gr; g.fillRect(qx - r, qy - r, r * 2, r * 2);
-      };
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const c = y * W + x;
-        if (L.cells[c] !== T.PATH) continue;
-        const px = x * S, py = y * S;
-        for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
-          if (!tall(x + dx, y + dy) || L.cells[(y + dy) * W + x + dx] !== T.HEDGE) continue;
-          for (let i = WR.int(1, 3); i > 0; i--) {
-            const t = wf(0.05, 0.95), e = wf(0, 0.12);
-            dab(px + (dx ? (dx > 0 ? 1 - e : e) : t) * S, py + (dy ? (dy > 0 ? 1 - e : e) : t) * S, wf(0.14, 0.3) * S, wf(0.35, 0.6));
-          }
-        }
-        if (WR.r() < 0.22) dab(px + wf(0.1, 0.9) * S, py + wf(0.1, 0.9) * S, wf(0.1, 0.22) * S, wf(0.25, 0.5));
-      }
-    }
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       if (tall(x, y)) continue;
       const px = x * S, py = y * S;
