@@ -93,7 +93,7 @@
   });
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
 
-  const focusPoint = new THREE.Vector3(), labelAt = new THREE.Vector3();
+  const focusPoint = new THREE.Vector3();
 
   let statueMesh = [], fixtureMesh = [], pillarMesh = [], leverMesh = [], gateMesh = [], bedMesh = [], playerMesh = null, ring = null;
   const anims = [];
@@ -4269,19 +4269,8 @@
     const ringOff = frozen || won || plotHere() < 0;
     if ($('ring').hidden !== ringOff) $('ring').hidden = ringOff;
     const a = frozen || won ? null : probe();
-    const btn = $('act');
-
     // No word floats over anything: a thing that can be used shows a ring under it, and a toy in
-    // hand shows in the slot. Three dots over the gardener mean only that a shared garden is answering.
-    const label = net.pending ? '…' : '';
-    if (btn.textContent !== label) btn.textContent = label;
-    btn.hidden = !label || frozen;
-    if (!btn.hidden) {
-      if (a) labelAt.set(cellX(a.c), topOf(a.c) + 1.5, cellY(a.c)); else labelAt.set(pl.x, 1.7, pl.z);
-      labelAt.project(cam);
-      btn.style.left = ((labelAt.x * 0.5 + 0.5) * window.innerWidth).toFixed(1) + 'px';
-      btn.style.top = Math.max(40, (0.5 - labelAt.y * 0.5) * window.innerHeight).toFixed(1) + 'px';
-    }
+    // hand shows in the slot.
     if (a) {
       ring.visible = true;
       ring.position.set(cellX(a.c), topOf(a.c) + 0.06, cellY(a.c));

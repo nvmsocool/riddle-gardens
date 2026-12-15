@@ -90,11 +90,6 @@
     background: var(--paper); transform: translate(-50%, -50%); box-shadow: 0 2px 0 rgba(47, 93, 58, 0.4);
   }
   /* What a tap would do right now, floating over the thing it would do it to. */
-  #act {
-    position: fixed; transform: translate(-50%, -100%); pointer-events: none; white-space: nowrap;
-    padding: 5px 13px 6px; border-radius: 999px; background: var(--sun); color: #3d2c06;
-    font: 600 0.95rem/1 var(--display); box-shadow: 0 3px 0 #9a6a12, 0 6px 10px rgba(30, 60, 30, 0.25);
-  }
   #hint {
     position: fixed; left: var(--gutter-l); bottom: calc(env(safe-area-inset-bottom, 0px) + 26px);
     font-size: 0.82rem; color: #f4fbe9; text-shadow: 0 1px 2px rgba(30, 60, 30, 0.6); max-width: 46vw; pointer-events: none;
@@ -203,7 +198,6 @@
 <div id="stick" hidden><div id="knob"></div></div>
 <div id="hint">Drag to walk · tap to act</div>
 <div id="belt" aria-label="Garden tools"></div>
-<div id="act" hidden></div>
 <div id="toast" role="status" hidden></div>
 
 <div id="dialog" class="card" role="dialog" aria-labelledby="dialogTitle" hidden>
